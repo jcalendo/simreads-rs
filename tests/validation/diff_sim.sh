@@ -16,6 +16,9 @@ for kv in "$@"; do
   case " $keys " in *" $k "*) ;; *) echo "FAIL  $tag  (unknown key '$k')"; exit 1;; esac
   printf -v "v_$k" '%s' "${kv#*=}"
 done
+# Required keys: without them both sides fail and the case would pass vacuously.
+for k in fasta expr seed; do eval "[ -n \"\$v_$k\" ]" || { echo "diff_sim.sh: $tag: missing required key '$k'" >&2; exit 2; }; done
+case "$tag" in *" "*|*=*) echo "diff_sim.sh: malformed tag '$tag' (arguments not split?)" >&2; exit 2;; esac
 ref="$out/$tag.ref"; rs="$out/$tag.rs"
 rm -f "$ref"_R?.fastq.gz "$rs"_R?.fastq.gz "$ref.counts.tsv" "$rs.counts.tsv" "$ref"_R?.fq "$rs"_R?.fq
 args=(); for k in $keys; do eval "args+=(\"$k=\$v_$k\")"; done
