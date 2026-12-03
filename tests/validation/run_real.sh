@@ -37,7 +37,8 @@ run yeast_pe_ss2_rl100  $YE seed=3 lib=1e6 pe=1 ss=2 rl=100 min=100
 run yeast_se_noerr      $YE seed=4 lib=5e5 err=0 truth=1
 run yeast_pe_frag       $YE seed=5 lib=5e5 pe=1 min=50 max=800 mean=250 sd=80 rl=50 err=0
 # a header contains a '"': R mangles the name and crashes; simreads refuses (both must error)
-run yeast_full_names    $YF seed=6 lib=1e4
+# The Ensembl yeast headers contain '"': Rsubread aborts, simreads refuses (docs/FIDELITY.md section 7)
+run yeast_full_names    $YF seed=6 lib=1e4 "rerr=unsatisfied assertion in RsimReads.c" "serr=contains a quote, tab or carriage return"
 run gencode_s_pe_ss0    $GS seed=20261202 lib=1e6 pe=1 truth=1
 run gencode_s_se_ss2    $GS seed=7 lib=1e6 ss=2
 run gencode_full_pe_ss1 $GF seed=-3 lib=1e6 pe=1 ss=1 truth=1 rl=100 min=100

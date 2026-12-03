@@ -2,6 +2,9 @@
 # Differential test of `simreads sim` against `set.seed(S); Rsubread::simReads(...)`.
 # Usage: diff_sim.sh OUTDIR TAG key=value ...   (keys as in ref_sim.R)
 # Compares decompressed R1/R2 FASTQ byte-for-byte and the per-transcript table.
+# A case where both sides fail passes only if it names the expected failure:
+# rerr=REGEX must match R's log and serr=REGEX simreads' stderr (grep -E). A case that
+# gives these keys fails if either side succeeds.
 # Portable to bash 3.2 and BSD userland (macOS). Exit 0 = PASS, 1 = FAIL, 2 = cannot run.
 set -u
 here="$(cd "$(dirname "$0")" && pwd)"
@@ -9,11 +12,12 @@ here="$(cd "$(dirname "$0")" && pwd)"
 out="$1"; tag="$2"; shift 2
 mkdir -p "$out"
 keys="lib rl truth err qref pe min max mean sd simplify ss fasta expr seed"
+v_rerr=""; v_serr=""
 v_lib=100000; v_rl=75; v_truth=0; v_err=1; v_qref=""; v_pe=0; v_min=75; v_max=500; v_mean=180; v_sd=40
 v_simplify=0; v_ss=0; v_fasta=""; v_expr=""; v_seed=""
 for kv in "$@"; do
   k="${kv%%=*}"
-  case " $keys " in *" $k "*) ;; *) echo "FAIL  $tag  (unknown key '$k')"; exit 1;; esac
+  case " $keys rerr serr " in *" $k "*) ;; *) echo "FAIL  $tag  (unknown key '$k')"; exit 1;; esac
   printf -v "v_$k" '%s' "${kv#*=}"
 done
 # Required keys: without them both sides fail and the case would pass vacuously.
@@ -39,8 +43,21 @@ flags=()
   --strand-specific "$v_ss" ${flags[@]+"${flags[@]}"} > "$rs.counts.tsv" 2> "$rs.log"; sstat=$?
 t2=$(now)
 times=$(printf "R %.1fs, rust %.1fs" "$(echo "$t1 - $t0" | bc)" "$(echo "$t2 - $t1" | bc)")
-if [ $rstat -ne 0 ] || [ ! -f "${ref}_R1.fastq.gz" ]; then
-  if [ $sstat -ne 0 ]; then echo "PASS  $tag  (both error) R: $(grep -m1 -i error "$ref.log")  rust: $(head -c 150 "$rs.log")"; exit 0; fi
+rfailed=0; { [ $rstat -ne 0 ] || [ ! -f "${ref}_R1.fastq.gz" ]; } && rfailed=1
+if [ -n "$v_rerr$v_serr" ]; then
+  # an expected-error case: both must fail, each for the named reason
+  if [ -z "$v_rerr" ] || [ -z "$v_serr" ]; then echo "FAIL  $tag  (give both rerr= and serr=)"; exit 1; fi
+  if [ $rfailed = 0 ] || [ $sstat -eq 0 ]; then
+    echo "FAIL  $tag  (expected both to fail; R status $rstat, simreads status $sstat)"; exit 1
+  fi
+  if ! grep -Eq -- "$v_rerr" "$ref.log"; then echo "FAIL  $tag  (R failed, but not with /$v_rerr/: $(grep -m1 -A1 -i error "$ref.log" | tr '\n' ' ' | head -c 200))"; exit 1; fi
+  if ! grep -Eq -- "$v_serr" "$rs.log"; then echo "FAIL  $tag  (simreads failed, but not with /$v_serr/: $(head -c 200 "$rs.log"))"; exit 1; fi
+  echo "PASS  $tag  (both error as expected: R /$v_rerr/, simreads /$v_serr/)"; exit 0
+fi
+if [ $rfailed = 1 ]; then
+  if [ $sstat -ne 0 ]; then
+    echo "FAIL  $tag  (both error, but the case names no expected error (rerr=/serr=). R: $(grep -m1 -A1 -i error "$ref.log" | tr '\n' ' ' | head -c 200)  rust: $(head -c 150 "$rs.log"))"; exit 1
+  fi
   echo "FAIL  $tag  (R failed: $(grep -m1 -i error "$ref.log"); simreads succeeded)"; exit 1
 fi
 if [ $sstat -ne 0 ]; then echo "FAIL  $tag  (simreads failed: $(head -c 300 "$rs.log"))"; exit 1; fi

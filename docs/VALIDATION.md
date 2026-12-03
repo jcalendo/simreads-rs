@@ -48,7 +48,7 @@ doubles, equal integers, and equal RNG stream position after each call.
 | `rbinom_matches` | 156 (n, p) cases × 400 draws, both rbinom algorithms (inversion and BTPE) |
 | `rmultinom_matches` | 35 cases, K up to 250,000 categories, sizes up to 10⁷, zero probabilities |
 | `sample_int_matches` | 54 cases, Walker alias and inversion, around the `nc > 200` threshold |
-| `dgamma_log_matches` | 90 shape/scale pairs × 2,004 x values (180,360 values) |
+| `dgamma_log_matches` | 270 shape/scale pairs × 2,004 x values (541,080 values), including mean/sd ratios 2.5–2.9, which reach three branches of `stirlerr()` the other pairs miss |
 | `long_double_reductions_match` | `sum`, `mean`, `cumsum` in x87 long double, 40 vectors, including overflow paths |
 | `r_strtod_matches_read_delim` | 280,023 number strings read by `read.delim` |
 | `numeric_field_matches_read_delim` | 30,015 awkward expression fields (spaces, NA forms, hex, signs) |
@@ -63,12 +63,19 @@ compare the outputs:
 * `diff_scan.sh` compares `scan` with Rsubread's own `.faSummary` output;
 * `diff_sim.sh` compares `sim` with `set.seed(S); simReads(...)`.
 
+A case where both sides fail passes only if it names the expected failure:
+`rerr=REGEX` must match R's log and `serr=REGEX` the `simreads` error. A
+both-error case without them fails, and so does a case with them where
+either side succeeds. Before this rule, any shared failure (a typo in a
+generated table, a missing file) passed silently.
+
 | Suite | Cases | Result |
 |---|---|---|
 | Edge-case FASTA files (`make_edge_fastas.py`): line limits, CRLF, empty transcripts, duplicate names, gzip/bgzip/multi-member, odd names. Each file with and without `simplify` | 54 | 54 pass |
 | Gzipped FASTA with empty lines (`make_gz_blank_fastas.py`): 120 files covering gzip -1/-6/-9, pigz, bgzip, `Z_FULL_FLUSH` and multi-member, each file with and without `simplify` | 240 | 240 pass |
-| Simulation grid (`run_sim_grid.sh`, details below) | 72 | 72 pass |
+| Simulation grid (`run_sim_grid.sh`, details below) | 120 | 120 pass |
 | Real transcriptomes (`run_real.sh`, below) | 4 scan + 10 sim | 14 pass |
+| Yeast-scale datasets (`run_datasets.sh`): the yeast cDNA with IUPAC codes, N runs, lowercase and U injected, at 2×10⁵–10⁶ reads; skewed and sparse expression; the derived quality references; a sparse GENCODE profile (20 of 670,670 transcripts expressed) | 11 | 11 pass |
 
 The simulation grid covers:
 * seeds 1, 42 and −7;
@@ -78,7 +85,21 @@ The simulation grid covers:
 * `simplify`, NA expression values, library sizes 1, 999.5 and 200,000;
 * wide, narrow, degenerate and shape < 1 fragment distributions, and a negative sd;
 * gzip and bgzip input, and the argument errors;
-* the cases from the review below.
+* the cases from the review below;
+* fragment mean/sd ratios 2.60, 2.70 and 2.86, the `stirlerr()` branches above;
+* expression values: subnormal, a 10¹² to 10⁻¹² dynamic range, hex, signs, `.5`, `5.`, CRLF and a
+  byte-order mark; negative, `Inf`, overflowing, all-NA and non-numeric values (errors);
+* every check in `simReads()` and `.simFragments()`: library size 0, 2³¹, >10⁸ and NaN, read length
+  0 and 0.4, max < min, mean < 1, NaN mean or min, infinite max, sd 0 and `Inf`;
+* a quality file (gzipped, wrong length or missing) together with `simulate.sequencing.error = FALSE`,
+  which `simReads()` ignores;
+* malformed FASTA files in a simulation: empty, duplicate names, header only, empty name, sequence
+  before the first header;
+* synthetic inputs from `make_sim_datasets.py` (fixed seed, nothing committed): 1,500 transcripts with
+  IUPAC codes, N runs, lowercase, U and all-N transcripts, under log-normal, power-law and sparse
+  expression; 1,206 transcripts of 1–700 bp, so that most fragments go through `.simFragments()`'s
+  redraw and the shortest get none; quality references binned NovaSeq-style, half Phred 0–10, all
+  Phred 0, Phred+64, and CRLF or mixed-length (errors).
 
 In the gzip corpus, Rsubread's empty-line merge (FIDELITY.md §3.1) changes the
 result in 30 of the 38 files that it accepts without `simplify`. In 164 of the
@@ -208,10 +229,19 @@ therefore work only with `--no-sequencing-error`. `simreads` behaves the same.
   being a literal port. Other mutations tried (for example in `cumsum`) were
   caught.
 * **Parameter ranges.** Library sizes were tested up to 10⁷ (Rsubread allows
-  10⁸) and read lengths up to 100 bp (Rsubread allows 250). Custom quality
-  references were tested only at 50 bp. Fragment-length shapes are covered by
-  the `dgamma` grid. Parameter regions where R would call `lgammafn` with
+  10⁸). Read lengths 10–250 and quality references of 50, 75, 100, 101, 125,
+  150 and 248–250 bp were tested. Fragment-length shapes are covered by the
+  `dgamma` grid. Parameter regions where R would call `lgammafn` with
   arguments not ported here fail loudly instead.
+* **Code coverage.** With `cargo llvm-cov`, `cargo test` and the R suites
+  above except the GENCODE real-data cases reach 92% of lines (2,880 of
+  3,132) at commit `64c8cf3`, before the grid additions. The remaining lines
+  are mostly error exits for inputs Rsubread cannot handle (FIDELITY.md §7),
+  corrupt gzip input, I/O failures, and R's handling of an overflowing sum in
+  `mean()`, which log densities cannot reach. To measure:
+  `eval "$(cargo llvm-cov show-env --sh)"; cargo llvm-cov clean --workspace`,
+  then `cargo test --release`, `cargo build --release` and the suites with
+  `SIMREADS=target/release/simreads`, then `cargo llvm-cov report --release`.
 * **Names.** The `type.convert` port handles ASCII white space. R's UTF-8
   locale also treats Unicode white space as blank. Names made only of
   non-ASCII white space were not tested.
@@ -317,6 +347,7 @@ tests/validation/run_sim_grid.sh out/grid
 tests/validation/run_real.sh out/real gencode.v50.transcripts.fa.gz Saccharomyces_cerevisiae.R64-1-1.cdna.all.fa.gz
 tests/validation/run_extras.sh out/extras Saccharomyces_cerevisiae.R64-1-1.cdna.all.fa.gz
 tests/validation/run_qualf.sh out/qualf Saccharomyces_cerevisiae.R64-1-1.cdna.all.fa.gz
+tests/validation/run_datasets.sh out/datasets Saccharomyces_cerevisiae.R64-1-1.cdna.all.fa.gz gencode.v50.transcripts.fa.gz
 python3 -I tests/validation/manifest.py out > golden-manifest.tsv
 ```
 

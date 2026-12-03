@@ -43,10 +43,12 @@ run rl101_q   $YE seed=101 rl=101 min=101 max=600 mean=250 sd=60 qref=$O/q101.tx
 run rl150_q   $YE seed=150 rl=150 min=150 max=600 mean=300 sd=60 qref=$O/q150.txt lib=20000 pe=1 ss=2
 # fgets(buf, 250) returns at most 249 bytes, so 248 bp is the longest usable quality reference
 run rl248_q   $YE seed=248 rl=248 min=248 max=800 mean=400 sd=80 qref=$O/q248.txt lib=20000 pe=1
-run rl249_q   $YE seed=249 rl=249 min=249 max=800 mean=400 sd=80 qref=$O/q249.txt lib=2000
-run rl250_q   $YE seed=250 rl=250 min=250 max=800 mean=400 sd=80 qref=$O/q250.txt lib=20000
+# a 249-byte string fills fgets's buffer, so upstream sees a 249-byte string without its newline and
+# then an empty one: Rsubread reports the length error, simreads the missing newline
+run rl249_q   $YE seed=249 rl=249 min=249 max=800 mean=400 sd=80 qref=$O/q249.txt lib=2000 "rerr=quality strings must be 249-byte long" "serr=not terminated by a newline"
+run rl250_q   $YE seed=250 rl=250 min=250 max=800 mean=400 sd=80 qref=$O/q250.txt lib=20000 "rerr=quality strings must be 250-byte long" "serr=quality strings must be 250-byte long"
 run rl250_noerr $YE seed=251 rl=250 min=250 max=800 mean=400 sd=80 err=0 lib=20000 pe=1 truth=1
-run rl150_noq $YE seed=152 rl=150 min=150 max=600 mean=300 sd=60 lib=100
+run rl150_noq $YE seed=152 rl=150 min=150 max=600 mean=300 sd=60 lib=100 "rerr=neither 100-bp nor 75-bp long" "serr=neither 100-bp nor 75-bp long"
 
 # quality bytes >= 0x80 (signed-char control on x86_64; diverges on Linux aarch64 if gap #22 is real)
 python3 -c "
@@ -56,19 +58,43 @@ with open('qhigh.txt','wb') as f:
 run rl50_qhigh fasta=$fa expr=$O/e.tsv seed=7 rl=50 qref=$O/qhigh.txt lib=5000 pe=1 truth=1
 
 echo "== C. extreme seeds"
-for s in 0 2147483647 -2147483647 -2147483648 2147483648; do run "seed_$s" fasta=$fa expr=$O/e.tsv seed=$s lib=3000 pe=1 truth=1; done
+for s in 0 2147483647 -2147483647; do run "seed_$s" fasta=$fa expr=$O/e.tsv seed=$s lib=3000 pe=1 truth=1; done
+for s in -2147483648 2147483648; do
+  run "seed_$s" fasta=$fa expr=$O/e.tsv seed=$s lib=3000 pe=1 truth=1 "rerr=supplied seed is not a valid integer" "serr=is not in -2147483647..=2147483647"
+done
 
-echo "== D. expression-table interface (simreads-only; must not silently guess)"
+echo "== D. expression-table interface (simreads' own TSV format; README, docs/FIDELITY.md section 5)"
+# Rsubread takes a vector, so these rules belong to simreads. Each malformed table must fail with its message.
 head -3 e.tsv > missing.tsv
 { cat e.tsv; head -1 e.tsv | awk -F'\t' '{print $1"\t99"}'; } > dup.tsv
+{ cat e.tsv; printf 'not_a_transcript\t1\n'; } > unknown.tsv
+{ head -2 e.tsv; sed -n 3p e.tsv | cut -f1; tail -n +4 e.tsv; } > onecol.tsv
+{ head -2 e.tsv; sed -n 3p e.tsv | awk '{print $0"\t5"}'; tail -n +4 e.tsv; } > threecol.tsv
+{ head -2 e.tsv; printf 'tx\rX\t1\n'; tail -n +3 e.tsv; } > crinside.tsv
 { printf 'TranscriptID\tlevel\n'; cat e.tsv; } > header.tsv
 awk -F'\t' '{print $1"\t0"}' e.tsv > zeros.tsv
-for t in missing dup header zeros; do
-  "$bin" sim --transcript-file $fa --expression-levels $t.tsv --output-prefix "x_$t" --seed 1 --library-size 100 >/dev/null 2> "x_$t.err"; st=$?
-  echo "INFO  expr_$t: simreads exit=$st  $(head -c 160 x_$t.err | tr '\n' ' ')"
-done
+expect_fail() { # tag pattern
+  rm -f "x_$1"_R?.fastq*
+  "$bin" sim --transcript-file $fa --expression-levels $1.tsv --output-prefix "x_$1" --seed 1 --library-size 100 >/dev/null 2> "x_$1.err"; st=$?
+  if [ $st -ne 0 ] && grep -Eq -- "$2" "x_$1.err"; then ok "expr_$1 refused"; else bad "expr_$1 (exit $st: $(head -c 160 x_$1.err | tr '\n' ' '))"; fi
+}
+expect_fail missing  "transcript\(s\) have no expression level"
+expect_fail dup      "is listed more than once"
+expect_fail unknown  "line 13: transcript 'not_a_transcript' is not in the FASTA file"
+expect_fail onecol   "line 3: expected 'TranscriptID<TAB>level'"
+expect_fail threecol "line 3: more than two columns"
+expect_fail crinside "line 3: carriage return inside a line"
+# a header row is skipped: same reads as without it
+rm -f x_e_R?.fastq* x_header_R?.fastq*; hst=0
+for t in e header; do "$bin" sim --transcript-file $fa --expression-levels $t.tsv --output-prefix "x_$t" --seed 1 --library-size 100 >/dev/null 2> "x_$t.err" || hst=1; done
+if [ $hst -eq 0 ] && [ -f x_e_R1.fastq.gz ] && [ -f x_header_R1.fastq.gz ] && [ "$(gzip -dc x_e_R1.fastq.gz | md5f)" = "$(gzip -dc x_header_R1.fastq.gz | md5f)" ]; then
+  ok "expr_header skipped"; else bad "expr_header refused or changes the output ($(head -c 160 x_header.err | tr '\n' ' '))"; fi
+# legacy = TRUE is not implemented: it must be refused, not ignored
+rm -f x_legacy_R?.fastq*
+"$bin" sim --transcript-file $fa --expression-levels e.tsv --output-prefix x_legacy --seed 1 --library-size 100 --legacy >/dev/null 2> x_legacy.err; st=$?
+if [ $st -ne 0 ] && [ ! -f x_legacy_R1.fastq.gz ] && grep -q "legacy = TRUE" x_legacy.err; then ok "legacy refused"; else bad "legacy (exit $st: $(head -c 160 x_legacy.err))"; fi
 # all-zero expression: compare with R (both must error or match)
-run expr_all_zero fasta=$fa expr=$O/zeros.tsv seed=3 lib=100
+run expr_all_zero fasta=$fa expr=$O/zeros.tsv seed=3 lib=100 "rerr=expression levels are all zero" "serr=expression levels are all zero"
 
 echo "== E. scan to stdout equals scan -o"
 "$bin" scan --quiet -o scan_file.tsv "$Y" && "$bin" scan --quiet "$Y" > scan_stdout.tsv 2>/dev/null

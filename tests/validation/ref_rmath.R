@@ -79,6 +79,16 @@ for (mean in c(10, 50, 100, 180, 250, 300)) for (sd in c(1, 5, 10, 20, 40, 50, 6
   beta <- mean / alpha
   wl(con, "par", f17(mean), f17(sd), f17(alpha), f17(beta), "y", f17(dgamma(x, shape = alpha, scale = beta, log = TRUE)))
 }
+# mean/sd ratios in (2.5, 2.9]: shape - 1 = (mean/sd)^2 - 1 falls in (5.25, 7.41], which reaches
+# stirlerr()'s 13-, 15- and 17-term series (n in (6.6, 7.3], (6.1, 6.6], (5.25, 6.1]). The grid above
+# has no such ratio, yet realistic settings (mean 200 / sd 75, mean 270 / sd 100) land there.
+set.seed(5)
+for (r in c(seq(2.501, 2.9, length.out = 40), runif(20, 2.5, 2.9))) for (mean in c(150, 200, 270)) {
+  sd <- mean / r
+  alpha <- (mean / sd)^2
+  beta <- mean / alpha
+  wl(con, "par", f17(mean), f17(sd), f17(alpha), f17(beta), "y", f17(dgamma(x, shape = alpha, scale = beta, log = TRUE)))
+}
 close(con)
 
 # 6. long-double reductions

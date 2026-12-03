@@ -17,6 +17,17 @@ the pinned Rsubread version.
 
 ### Added
 
+- Test harness: a case where R and `simreads` both fail now passes only if it names
+  the expected error on each side (`rerr=`/`serr=` in `diff_sim.sh`); before, any
+  shared failure passed. The simulation grid grows from 72 to 120 cases: the
+  `stirlerr()` branches reached by fragment mean/sd ratios 2.5–2.9, extreme and
+  malformed expression values, every argument check in `simReads()`, malformed FASTA
+  files in a simulation, quality files ignored without sequencing errors, and
+  synthetic inputs from `make_sim_datasets.py` (IUPAC codes, N runs, lowercase, U,
+  short transcripts, skewed and sparse expression, binned, low, Phred+64, CRLF and
+  mixed-length quality references). `run_datasets.sh` runs the same kinds of input
+  at yeast scale and a sparse GENCODE profile. The `dgamma` reference grid grows
+  from 90 to 270 parameter pairs.
 - `tests/validation/run_qualf.sh`: differential regression cases using real 50, 125 and
   150 bp quality references (downloaded and checksum-pinned, not stored in the repo).
 - `simreads sim`: byte-exact reimplementation of `Rsubread::simReads()`
