@@ -68,42 +68,97 @@ fn r_round_int(x: f64, what: &str) -> Result<i32> {
 /// in a UTF-8 locale, and CRLF line ends are accepted. One extension: the first
 /// line is taken as a header if its value field is neither a number nor NA.
 pub fn read_expression(path: &Path, tx: &Transcripts) -> Result<Vec<f64>> {
+    match_expression(parse_expression(path)?, tx)
+}
+
+/// The expression file, parsed but not yet matched to the transcripts: see [`read_expression`].
+pub struct ParsedExpression {
+    text: Vec<u8>,
+    lines: Vec<ParsedLine>,
+}
+
+enum ParsedLine {
+    /// A data line: its 0-based number, the byte range of its ID in `text`, and its level.
+    Entry {
+        lineno: usize,
+        id: std::ops::Range<usize>,
+        value: f64,
+    },
+    /// The first line that cannot be parsed. Reported only if matching the lines before
+    /// it finds no error, so errors come in the same order as from a single pass.
+    Error(anyhow::Error),
+}
+
+/// The part of [`read_expression`] that needs no FASTA: reading the file and converting
+/// the values. It can run while the FASTA loads.
+pub fn parse_expression(path: &Path) -> Result<ParsedExpression> {
     let text = std::fs::read(path).with_context(|| format!("cannot read expression file '{}'", path.display()))?;
-    let text = text.strip_prefix(b"\xef\xbb\xbf").unwrap_or(&text);
-    let index: HashMap<&[u8], usize> = tx.names.iter().enumerate().map(|(i, n)| (n.as_slice(), i)).collect();
-    let mut expr: Vec<Option<f64>> = vec![None; tx.names.len()];
-    for (lineno, raw) in text.split(|&b| b == b'\n').enumerate() {
+    let bom = if text.starts_with(b"\xef\xbb\xbf") { 3 } else { 0 };
+    let mut lines = Vec::new();
+    let mut at = bom;
+    for (lineno, raw) in text[bom..].split(|&b| b == b'\n').enumerate() {
+        let raw_start = at;
+        at += raw.len() + 1;
         let line = raw.strip_suffix(b"\r").unwrap_or(raw);
         if line.is_empty() {
             continue;
         }
+        let fail = |e: anyhow::Error| ParsedLine::Error(e);
         if line.contains(&b'\r') {
-            bail!(
+            lines.push(fail(anyhow::anyhow!(
                 "expression file line {}: carriage return inside a line; not supported",
                 lineno + 1
-            );
+            )));
+            break;
         }
         let mut parts = line.splitn(3, |&b| b == b'\t');
         let id = parts.next().unwrap();
-        let val = parts
-            .next()
-            .ok_or_else(|| anyhow::anyhow!("expression file line {}: expected 'TranscriptID<TAB>level'", lineno + 1))?;
+        let Some(val) = parts.next() else {
+            lines.push(fail(anyhow::anyhow!(
+                "expression file line {}: expected 'TranscriptID<TAB>level'",
+                lineno + 1
+            )));
+            break;
+        };
         if parts.next().is_some() {
-            bail!("expression file line {}: more than two columns", lineno + 1);
+            lines.push(fail(anyhow::anyhow!(
+                "expression file line {}: more than two columns",
+                lineno + 1
+            )));
+            break;
         }
         let Some(v) = r_numeric_field(val) else {
             if lineno == 0 {
                 continue; // header
             }
-            bail!(
+            lines.push(fail(anyhow::anyhow!(
                 "expression file line {}: '{}' is not a number (scan() expected 'a real')",
                 lineno + 1,
                 String::from_utf8_lossy(val)
-            );
+            )));
+            break;
         };
-        let v = match v {
+        let value = match v {
             Some(x) if !x.is_nan() => x,
             _ => 0.0, // expression.levels[is.na(expression.levels)] <- 0
+        };
+        lines.push(ParsedLine::Entry {
+            lineno,
+            id: raw_start..raw_start + id.len(),
+            value,
+        });
+    }
+    Ok(ParsedExpression { text, lines })
+}
+
+/// The part of [`read_expression`] that matches the parsed lines to the transcripts.
+pub fn match_expression(parsed: ParsedExpression, tx: &Transcripts) -> Result<Vec<f64>> {
+    let index: HashMap<&[u8], usize> = tx.names.iter().enumerate().map(|(i, n)| (n.as_slice(), i)).collect();
+    let mut expr: Vec<Option<f64>> = vec![None; tx.names.len()];
+    for line in parsed.lines {
+        let (lineno, id, v) = match line {
+            ParsedLine::Entry { lineno, id, value } => (lineno, &parsed.text[id], value),
+            ParsedLine::Error(e) => return Err(e),
         };
         let Some(&i) = index.get(id) else {
             bail!(
@@ -251,27 +306,38 @@ pub fn prepare(cfg: &SimConfig) -> Result<Prepared> {
         _ => bail!("The value of strandSpecific must be 0, 1 or 2."),
     };
 
-    let mut tx = load_fasta(&cfg.transcript_file, cfg.simplify_transcript_names)?;
-    if tx.names.is_empty() {
-        bail!("the FASTA file contains no transcripts");
-    }
-    // The MD5s are needed only for the replicate warning, after the fragments are drawn:
-    // compute them in the background meanwhile.
-    let (quals, frags, mr, md5) = std::thread::scope(|sc| -> Result<_> {
-        let tx = &tx;
-        let md5 = sc.spawn(move || md5_all(tx, cfg.threads));
-        let r = prepare_with_fasta(
-            cfg,
-            tx,
-            library_size,
-            read_length,
-            fragment_length_min,
-            fragment_length_max,
-        )?;
-        let md5 = md5.join().map_err(|_| anyhow::anyhow!("MD5 worker panicked"))?;
-        Ok((r.0, r.1, r.2, md5))
+    // The expression file is parsed while the FASTA loads; its errors are reported at the
+    // point a sequential run would reach them.
+    let (tx, quals, frags, mr) = std::thread::scope(|sc| -> Result<_> {
+        let parsed = sc.spawn(|| parse_expression(&cfg.expression_file));
+        let mut tx = load_fasta(&cfg.transcript_file, cfg.simplify_transcript_names)?;
+        if tx.names.is_empty() {
+            bail!("the FASTA file contains no transcripts");
+        }
+        // The MD5s are needed only for the replicate warning, after the fragments are drawn:
+        // compute them in the background meanwhile.
+        let (quals, frags, mr, md5) = std::thread::scope(|sc| -> Result<_> {
+            let tx = &tx;
+            let md5 = sc.spawn(move || md5_all(tx, cfg.threads));
+            let r = prepare_with_fasta(
+                cfg,
+                tx,
+                || {
+                    parsed
+                        .join()
+                        .map_err(|_| anyhow::anyhow!("expression parser panicked"))?
+                },
+                library_size,
+                read_length,
+                fragment_length_min,
+                fragment_length_max,
+            )?;
+            let md5 = md5.join().map_err(|_| anyhow::anyhow!("MD5 worker panicked"))?;
+            Ok((r.0, r.1, r.2, md5))
+        })?;
+        (tx.md5, tx.classes) = md5;
+        Ok((tx, quals, frags, mr))
     })?;
-    (tx.md5, tx.classes) = md5;
     let total_dup = count_replicate_expressed(&tx, &frags.n_fragments);
     if total_dup > 0 {
         eprintln!(
@@ -298,6 +364,7 @@ pub fn prepare(cfg: &SimConfig) -> Result<Prepared> {
 fn prepare_with_fasta(
     cfg: &SimConfig,
     tx: &Transcripts,
+    expression: impl FnOnce() -> Result<ParsedExpression>,
     library_size: i32,
     read_length: i32,
     fragment_length_min: i32,
@@ -309,7 +376,7 @@ fn prepare_with_fasta(
             "the FASTA sequences contain non-ASCII bytes; Rsubread's reverse complement is undefined for them; not supported"
         );
     }
-    let expr = read_expression(&cfg.expression_file, tx)?;
+    let expr = match_expression(expression()?, tx)?;
     let min_e = expr.iter().cloned().fold(f64::INFINITY, f64::min);
     let max_e = expr.iter().cloned().fold(f64::NEG_INFINITY, f64::max);
     if min_e < 0. {
