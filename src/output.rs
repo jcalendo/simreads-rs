@@ -1,11 +1,11 @@
 //! FASTQ output: `<prefix>_R1.fastq.gz` (and `_R2`), the same file names as Rsubread.
 //!
-//! Reads come in one sequential stream, because the generator's RNG is
-//! inherently serial. The text is cut into fixed-size chunks at fragment
-//! boundaries. A pool of worker threads compresses each chunk into an
-//! independent gzip member, and a writer thread writes the members in order.
-//! The result is a standard multi-member gzip file (as produced by pigz/bgzip):
-//! it decompresses to exactly the same bytes as Rsubread's single-member file.
+//! The generator's RNG is inherently serial, so one thread (the caller) replays it and
+//! produces batches of compact read records in order. A pool of worker threads turns
+//! each batch into FASTQ text and compresses it into an independent gzip member, and a
+//! writer thread writes the members in batch order. The result is a standard
+//! multi-member gzip file (as produced by pigz/bgzip): it decompresses to exactly the
+//! same bytes as Rsubread's single-member file.
 
 use anyhow::{Context, Result, anyhow};
 use libdeflater::{CompressionLvl, Compressor};
@@ -13,11 +13,8 @@ use std::collections::BTreeMap;
 use std::fs::File;
 use std::io::{BufWriter, Write};
 use std::path::{Path, PathBuf};
-use std::sync::mpsc::{Receiver, SyncSender, sync_channel};
+use std::sync::mpsc::{Receiver, TrySendError, sync_channel};
 use std::sync::{Arc, Mutex};
-use std::thread::JoinHandle;
-
-const CHUNK: usize = 4 << 20;
 
 struct Job {
     seq: u64,
@@ -25,13 +22,13 @@ struct Job {
     r2: Vec<u8>,
 }
 
-pub struct FastqOutput {
-    buf1: Vec<u8>,
-    buf2: Vec<u8>,
-    seq: u64,
-    tx: Option<SyncSender<Job>>,
-    workers: Vec<JoinHandle<()>>,
-    writer: Option<JoinHandle<Result<()>>>,
+/// Where and how the FASTQ files are written.
+pub struct OutputConfig<'a> {
+    pub prefix: &'a Path,
+    pub paired: bool,
+    pub compress: bool,
+    pub threads: usize,
+    pub level: u32,
 }
 
 fn out_name(prefix: &Path, r: &str, compress: bool) -> PathBuf {
@@ -55,56 +52,55 @@ fn gz_member(c: &mut Compressor, scratch: &mut Vec<u8>, data: &[u8]) -> Vec<u8> 
     scratch[..n].to_vec()
 }
 
-impl FastqOutput {
-    pub fn create(prefix: &Path, paired: bool, compress: bool, threads: usize, level: u32) -> Result<Self> {
-        let open = |r: &str| -> Result<BufWriter<File>> {
-            let p = out_name(prefix, r, compress);
-            let f =
-                File::create(&p).with_context(|| format!("Error: cannot create the output file '{}'", p.display()))?;
-            Ok(BufWriter::with_capacity(1 << 20, f))
-        };
-        let mut f1 = open("R1")?;
-        let mut f2 = if paired { Some(open("R2")?) } else { None };
+/// Creates the output files, then runs `produce` on the calling thread. `produce` hands
+/// batches, in output order, to the function it is given. Each batch is turned into R1
+/// and R2 text by `format` (on `threads` workers; the buffers arrive empty), compressed
+/// unless `compress` is off, and written in order. The calling thread also processes
+/// batches when all workers are busy. Returns `produce`'s error, or else
+/// the first write error.
+pub fn write_fastq<B, P, F>(cfg: &OutputConfig, produce: P, format: F) -> Result<()>
+where
+    B: Send,
+    P: FnOnce(&mut dyn FnMut(B) -> Result<()>) -> Result<()>,
+    F: Fn(&B, &mut Vec<u8>, &mut Vec<u8>) + Sync,
+{
+    let open = |r: &str| -> Result<BufWriter<File>> {
+        let p = out_name(cfg.prefix, r, cfg.compress);
+        let f = File::create(&p).with_context(|| format!("Error: cannot create the output file '{}'", p.display()))?;
+        Ok(BufWriter::with_capacity(1 << 20, f))
+    };
+    let mut f1 = open("R1")?;
+    let mut f2 = if cfg.paired { Some(open("R2")?) } else { None };
+    let n_workers = cfg.threads.max(1);
+    let compress = cfg.compress;
+    let level = if compress {
+        CompressionLvl::new(cfg.level as i32).map_err(|_| anyhow!("invalid compression level {}", cfg.level))?
+    } else {
+        CompressionLvl::default()
+    };
 
-        let n_workers = if compress { threads.max(1) } else { 0 };
-        let (job_tx, job_rx) = sync_channel::<Job>(n_workers.max(1) * 2);
-        let (done_tx, done_rx) = sync_channel::<Job>(n_workers.max(1) * 2);
-        let mut workers = Vec::new();
-        if compress {
-            let job_rx = Arc::new(Mutex::new(job_rx));
-            for _ in 0..n_workers {
-                let rx = Arc::clone(&job_rx);
-                let dtx = done_tx.clone();
-                workers.push(std::thread::spawn(move || {
-                    let mut c = Compressor::new(CompressionLvl::new(level as i32).expect("level checked by the CLI"));
-                    let mut scratch = Vec::new();
-                    loop {
-                        let job = {
-                            let guard = rx.lock().unwrap();
-                            guard.recv()
-                        };
-                        let Ok(job) = job else { break };
-                        let r1 = gz_member(&mut c, &mut scratch, &job.r1);
-                        let r2 = gz_member(&mut c, &mut scratch, &job.r2);
-                        if dtx.send(Job { seq: job.seq, r1, r2 }).is_err() {
-                            break;
-                        }
-                    }
-                }));
-            }
-            drop(done_tx);
-        } else {
-            // No compression: pass chunks straight to the writer.
-            let dtx = done_tx;
-            workers.push(std::thread::spawn(move || {
-                while let Ok(job) = job_rx.recv() {
-                    if dtx.send(job).is_err() {
+    std::thread::scope(|sc| -> Result<()> {
+        let (job_tx, job_rx) = sync_channel::<(u64, B)>(n_workers * 2);
+        let (done_tx, done_rx) = sync_channel::<Job>(n_workers * 2);
+        // Owned by the workers only: once they have all stopped, `send` fails instead of blocking.
+        let job_rx = Arc::new(Mutex::new(job_rx));
+        let format = &format;
+        for _ in 0..n_workers {
+            let dtx = done_tx.clone();
+            let job_rx = Arc::clone(&job_rx);
+            sc.spawn(move || {
+                let mut w = Worker::new(level, compress);
+                loop {
+                    let batch = { job_rx.lock().unwrap().recv() };
+                    let Ok((seq, batch)) = batch else { break };
+                    if dtx.send(w.run(format, seq, batch)).is_err() {
                         break;
                     }
                 }
-            }));
+            });
         }
-        let writer = std::thread::spawn(move || -> Result<()> {
+        drop(job_rx);
+        let writer = sc.spawn(move || -> Result<()> {
             write_in_order(done_rx, &mut f1, f2.as_mut())?;
             f1.flush()?;
             if let Some(f) = f2.as_mut() {
@@ -112,56 +108,72 @@ impl FastqOutput {
             }
             Ok(())
         });
-        Ok(FastqOutput {
-            buf1: Vec::with_capacity(CHUNK + 4096),
-            buf2: Vec::with_capacity(if paired { CHUNK + 4096 } else { 0 }),
-            seq: 0,
-            tx: Some(job_tx),
-            workers,
-            writer: Some(writer),
-        })
+        // When every worker is busy and the queue is full, the producing thread processes
+        // the batch itself instead of waiting.
+        let mut own = Worker::new(level, compress);
+        let mut seq = 0u64;
+        let mut stopped = false;
+        let produced = produce(&mut |b: B| {
+            let sent = match job_tx.try_send((seq, b)) {
+                Ok(()) => true,
+                Err(TrySendError::Full((s, b))) => done_tx.send(own.run(format, s, b)).is_ok(),
+                Err(TrySendError::Disconnected(_)) => false,
+            };
+            if !sent {
+                // The writer failed (and so every worker stopped): its error is reported below.
+                stopped = true;
+                return Err(anyhow!("output writer stopped unexpectedly"));
+            }
+            seq += 1;
+            Ok(())
+        });
+        drop((job_tx, done_tx));
+        let written = writer.join().unwrap_or_else(|_| Err(anyhow!("output writer panicked")));
+        if stopped {
+            written.and(produced)
+        } else {
+            produced.and(written)
+        }
+    })
+}
+
+/// Turns batches into finished output: FASTQ text, then a gzip member per file.
+struct Worker {
+    c: Option<Compressor>,
+    scratch: Vec<u8>,
+    t1: Vec<u8>,
+    t2: Vec<u8>,
+}
+
+impl Worker {
+    fn new(level: CompressionLvl, compress: bool) -> Worker {
+        Worker {
+            c: compress.then(|| Compressor::new(level)),
+            scratch: Vec::new(),
+            t1: Vec::new(),
+            t2: Vec::new(),
+        }
     }
 
-    #[inline]
-    pub fn push(&mut self, r1: &[u8], r2: &[u8]) -> Result<()> {
-        self.buf1.extend_from_slice(r1);
-        self.buf2.extend_from_slice(r2);
-        if self.buf1.len() >= CHUNK {
-            self.flush_chunk()?;
-        }
-        Ok(())
-    }
-
-    fn flush_chunk(&mut self) -> Result<()> {
-        if self.buf1.is_empty() && self.buf2.is_empty() {
-            return Ok(());
-        }
-        let cap2 = self.buf2.capacity();
-        let job = Job {
-            seq: self.seq,
-            r1: std::mem::replace(&mut self.buf1, Vec::with_capacity(CHUNK + 4096)),
-            r2: std::mem::replace(&mut self.buf2, Vec::with_capacity(cap2)),
-        };
-        self.seq += 1;
-        self.tx.as_ref().unwrap().send(job).map_err(|_| self.writer_error())
-    }
-
-    fn writer_error(&mut self) -> anyhow::Error {
-        match self.writer.take().map(|h| h.join()) {
-            Some(Ok(Err(e))) => e,
-            _ => anyhow!("output writer stopped unexpectedly"),
-        }
-    }
-
-    pub fn finish(mut self) -> Result<()> {
-        self.flush_chunk()?;
-        drop(self.tx.take());
-        for w in self.workers.drain(..) {
-            w.join().map_err(|_| anyhow!("compression worker panicked"))?;
-        }
-        match self.writer.take().unwrap().join() {
-            Ok(r) => r,
-            Err(_) => Err(anyhow!("output writer panicked")),
+    fn run<B, F: Fn(&B, &mut Vec<u8>, &mut Vec<u8>)>(&mut self, format: &F, seq: u64, batch: B) -> Job {
+        self.t1.clear();
+        self.t2.clear();
+        format(&batch, &mut self.t1, &mut self.t2);
+        drop(batch);
+        match self.c.as_mut() {
+            Some(c) => Job {
+                seq,
+                r1: gz_member(c, &mut self.scratch, &self.t1),
+                r2: gz_member(c, &mut self.scratch, &self.t2),
+            },
+            None => {
+                let (c1, c2) = (self.t1.capacity(), self.t2.capacity());
+                Job {
+                    seq,
+                    r1: std::mem::replace(&mut self.t1, Vec::with_capacity(c1)),
+                    r2: std::mem::replace(&mut self.t2, Vec::with_capacity(c2)),
+                }
+            }
         }
     }
 }

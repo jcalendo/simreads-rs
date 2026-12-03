@@ -160,7 +160,25 @@ pub struct Transcripts {
     pub offsets: Vec<usize>,
     pub lengths: Vec<usize>,
     pub md5: Vec<[u8; 16]>,
+    /// Per transcript, [`FWD_CLEAN`] | [`REV_CLEAN`] bits (see [`md5_all`]); empty until computed.
+    pub classes: Vec<u8>,
     pub seq: Vec<u8>,
+}
+
+/// The sequence has no `N`: no base of a forward read is skipped by the error model.
+pub const FWD_CLEAN: u8 = 1;
+/// Every base is one of `ACGTU`: no base of a reverse-complemented read becomes `N`.
+pub const REV_CLEAN: u8 = 2;
+
+/// The [`FWD_CLEAN`] / [`REV_CLEAN`] bits of one sequence.
+pub fn base_class(s: &[u8]) -> u8 {
+    let mut no_n = true;
+    let mut acgtu = true;
+    for &b in s {
+        no_n &= b != b'N';
+        acgtu &= matches!(b, b'A' | b'C' | b'G' | b'T' | b'U');
+    }
+    (if no_n { FWD_CLEAN } else { 0 }) | (if acgtu { REV_CLEAN } else { 0 })
 }
 
 impl Transcripts {
@@ -183,6 +201,7 @@ pub fn load_fasta(path: &Path, simplify: bool) -> Result<Transcripts> {
         offsets: vec![],
         lengths: vec![],
         md5: vec![],
+        classes: vec![],
         seq: vec![],
     };
     // Reserve the sequence buffer once instead of growing (and copying) it by doubling.
@@ -256,20 +275,24 @@ pub fn load_fasta(path: &Path, simplify: bool) -> Result<Transcripts> {
     Ok(t)
 }
 
-/// MD5 of each (uppercased) sequence, as upstream computes it while reading, on
-/// `threads` threads. Used only for the duplicate-sequence warning.
-pub fn md5_all(t: &Transcripts, threads: usize) -> Vec<[u8; 16]> {
+/// MD5 of each (uppercased) sequence, as upstream computes it while reading, and its
+/// [`base_class`], on `threads` threads. The MD5s are used only for the duplicate-sequence
+/// warning; the classes let the read generator skip reading clean sequences.
+pub fn md5_all(t: &Transcripts, threads: usize) -> (Vec<[u8; 16]>, Vec<u8>) {
     let n = t.names.len();
     let mut md5 = vec![[0u8; 16]; n];
+    let mut classes = vec![0u8; n];
     let chunk = n.div_ceil(threads.max(1)).max(1);
     std::thread::scope(|sc| {
-        for (ci, out) in md5.chunks_mut(chunk).enumerate() {
+        for (ci, (out, cls)) in md5.chunks_mut(chunk).zip(classes.chunks_mut(chunk)).enumerate() {
             sc.spawn(move || {
-                for (k, o) in out.iter_mut().enumerate() {
-                    *o = Md5::digest(t.seq(ci * chunk + k)).into();
+                for (k, (o, c)) in out.iter_mut().zip(cls.iter_mut()).enumerate() {
+                    let s = t.seq(ci * chunk + k);
+                    *o = Md5::digest(s).into();
+                    *c = base_class(s);
                 }
             });
         }
     });
-    md5
+    (md5, classes)
 }

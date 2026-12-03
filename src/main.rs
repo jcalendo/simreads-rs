@@ -100,7 +100,7 @@ struct SimArgs {
     /// Not supported: Rsubread's legacy fragment model. Fails with an error.
     #[arg(long, hide = true)]
     legacy: bool,
-    /// Worker threads for compression
+    /// Worker threads that format and compress the reads (the random-number generator runs on its own thread)
     #[arg(long, default_value_t = 6)]
     threads: usize,
     /// Write uncompressed <PREFIX>_R1.fastq instead of .fastq.gz
@@ -174,15 +174,13 @@ fn run_sim(a: SimArgs) -> Result<()> {
         compress: !a.no_compress,
     };
     let prepared = sim::prepare(&cfg)?;
-    let mut out = simreads::output::FastqOutput::create(
-        &cfg.output_prefix,
-        cfg.paired_end,
-        cfg.compress,
-        cfg.threads,
-        a.compression_level,
-    )?;
-    let res = prepared.write(|r1, r2| out.push(r1, r2))?;
-    out.finish()?;
+    let res = prepared.write(&simreads::output::OutputConfig {
+        prefix: &cfg.output_prefix,
+        paired: cfg.paired_end,
+        compress: cfg.compress,
+        threads: cfg.threads,
+        level: a.compression_level,
+    })?;
     let stdout = std::io::stdout();
     let mut w = std::io::BufWriter::new(stdout.lock());
     w.write_all(b"TranscriptID\tLength\tNReads\n")?;

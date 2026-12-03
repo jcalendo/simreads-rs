@@ -4,9 +4,10 @@
 use crate::fasta::{Transcripts, load_fasta, md5_all};
 use crate::fragments::Fragments;
 use crate::fragments::{FragParams, sim_fragments};
+use crate::output::{OutputConfig, write_fastq};
 use crate::reads::{
-    MAX_SIMULATION_READ_LEN, MyRand, QualitySource, ReadParams, count_replicate_expressed, generate_reads,
-    load_quality_strings,
+    Batch, MAX_SIMULATION_READ_LEN, MyRand, QualitySource, ReadParams, count_replicate_expressed, format_batch,
+    load_quality_strings, produce_batches,
 };
 use crate::rmath::rng::RRng;
 use crate::rmath::strtod::r_numeric_field;
@@ -181,16 +182,19 @@ pub struct Prepared {
 }
 
 impl Prepared {
-    /// Generates the reads (in upstream order) into `sink`, then returns the summary table.
-    pub fn write<F: FnMut(&[u8], &[u8]) -> Result<()>>(mut self, sink: F) -> Result<SimResult> {
-        generate_reads(
-            &mut self.mr,
-            &self.tx,
-            &self.tx.names,
-            &self.frags,
-            &self.quals,
-            &self.rp,
-            sink,
+    /// Generates the reads (in upstream order) into the FASTQ files, then returns the
+    /// summary table. The serial generator runs on this thread; formatting and
+    /// compression run on `out.threads` workers.
+    pub fn write(mut self, out: &OutputConfig) -> Result<SimResult> {
+        // About 4 MiB of R1 text per batch (one gzip member each).
+        let per_read = 2 * self.rp.read_length + 16 + if self.rp.truth_in_read_names { 64 } else { 0 };
+        let batch_frags = ((4usize << 20) / per_read).clamp(64, 1 << 20);
+        let (tx, frags, quals, rp) = (&self.tx, &self.frags, &self.quals, &self.rp);
+        let mr = &mut self.mr;
+        write_fastq(
+            out,
+            |emit| produce_batches(mr, tx, frags, quals, rp, batch_frags, emit),
+            |b: &Batch, o1, o2| format_batch(b, tx, quals, rp, o1, o2),
         )?;
         Ok(SimResult {
             names: self.tx.names,
@@ -267,7 +271,7 @@ pub fn prepare(cfg: &SimConfig) -> Result<Prepared> {
         let md5 = md5.join().map_err(|_| anyhow::anyhow!("MD5 worker panicked"))?;
         Ok((r.0, r.1, r.2, md5))
     })?;
-    tx.md5 = md5;
+    (tx.md5, tx.classes) = md5;
     let total_dup = count_replicate_expressed(&tx, &frags.n_fragments);
     if total_dup > 0 {
         eprintln!(
