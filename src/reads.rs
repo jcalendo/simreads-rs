@@ -39,7 +39,8 @@ impl MyRand {
 
     #[inline(always)]
     pub fn rand(&mut self) -> i32 {
-        self.seed ^= (self.seed % 858173).wrapping_add(self.seed % 104729);
+        // `seed % 104729` by direct remainder computation: see [`rem_104729`].
+        self.seed ^= (self.seed % 858173).wrapping_add(rem_104729(self.seed));
         self.seed2 = self.seed2.wrapping_add(self.seed);
         self.seed ^= self.seed2 << 13;
         (((self.seed ^ self.seed2) % THE_966666773323RD_PRIME) % (1 + RAND_MAX as u64)) as i32
@@ -58,6 +59,22 @@ impl MyRand {
         }
         ret
     }
+}
+
+/// `a % 104729`, exactly, for every `u64` (Lemire, Kaser & Kurz, "Faster remainder by
+/// direct computation", Software: Practice and Experience 49(6), 2019, Theorem 1: with
+/// `M = ceil(2^128 / d)` the result is exact for all `a < 2^N` when `128 >= N + log2(d)`;
+/// here `N = 64` and `d < 2^17`). It is on `myrand`'s serial dependency chain. The compiler's
+/// division by this constant needs a 65-bit magic number and an add-and-shift fix-up,
+/// which this form avoids, so the chain is shorter. (`% 858173` has no fix-up and stays.)
+#[inline(always)]
+fn rem_104729(a: u64) -> u64 {
+    const D: u64 = 104729;
+    const M: u128 = u128::MAX / D as u128 + 1;
+    let low = M.wrapping_mul(a as u128);
+    let lo = ((low as u64) as u128 * D as u128) >> 64;
+    let hi = (low >> 64) * D as u128;
+    ((hi + lo) >> 64) as u64
 }
 
 /// Quality reference handling (`init_grc_by_file`, quality part).
@@ -1001,6 +1018,33 @@ mod tests {
             produce_batches(&mut mr, &t, &frags, &quals, &p, batch_frags, &mut emit).unwrap();
             assert!(want1 == got1 && want2 == got2, "case {case}: output differs");
             assert_eq!(after_ref, mr.rand(), "case {case}: myrand sequence differs");
+        }
+    }
+
+    #[test]
+    fn rem_104729_is_exact() {
+        let d = 104729u64;
+        let mut edges = vec![0u64, 1, 2, u64::MAX, u64::MAX - 1, 1 << 63, (1 << 63) - 1];
+        for k in [1u64, 2, 3, 1 << 20, u64::MAX / d - 1, u64::MAX / d] {
+            for off in [-1i64, 0, 1] {
+                edges.push((k * d).wrapping_add(off as u64));
+            }
+        }
+        for b in 0..64 {
+            edges.push(1u64 << b);
+            edges.push((1u64 << b).wrapping_sub(1));
+        }
+        for &a in &edges {
+            assert_eq!(rem_104729(a), a % d, "a={a}");
+        }
+        let mut x: u64 = 0x2545F4914F6CDD1D;
+        for _ in 0..20_000_000 {
+            x ^= x << 13;
+            x ^= x >> 7;
+            x ^= x << 17;
+            assert_eq!(rem_104729(x), x % d);
+            let y = x >> (x & 63); // small and medium magnitudes too
+            assert_eq!(rem_104729(y), y % d);
         }
     }
 }
