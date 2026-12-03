@@ -16,7 +16,7 @@ under these conditions.
 | Rsubread | 2.28.0 (Bioconductor 3.24, git `ee4f9a7`) |
 | R | 4.6.2 (Ubuntu package `r-base 4.6.2-2.2404.0`), default RNG kinds |
 | OS / libc | Pop!_OS 24.04 LTS, glibc 2.39, x86_64, kernel 7.2.15 |
-| Rust | rustc 1.100.1. Crates: see `Cargo.lock` (zlib-rs 0.6.9, rustc_apfloat 0.2.3, md-5 0.11.0) |
+| Rust | rustc 1.100.1. Crates: see `Cargo.lock` (zlib-rs 0.6.9, rustc_apfloat 0.2.3, md-5 0.11.0; output compression later moved from zlib-rs to libdeflate 1.26, which changes only the gzip bytes) |
 
 Validation was last run in full on 2026-12-02.
 

@@ -11,7 +11,7 @@ covered by a differential test against the reference (see
 byte-identical to those written by `set.seed(S); Rsubread::simReads(...)` in
 R 4.6.2 on x86_64 Linux, using the default RNG kinds (`Mersenne-Twister`,
 `Inversion`, `Rejection`). The gzip container bytes are not compared, because
-they depend on the zlib build and compression level.
+they depend on the compressor (libdeflate) and the compression level.
 
 ## 1. The random-number stream
 

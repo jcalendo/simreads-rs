@@ -9,7 +9,7 @@ description = "Byte-exact Rust reimplementation of Rsubread::simReads() and scan
 [dependencies]
 anyhow = "1.0.105"
 clap = { version = "4.6.10", features = ["derive"] }
-flate2 = { version = "1.1.11", default-features = false, features = ["zlib-rs"] }
+libdeflater = "1.26.1"
 libz-rs-sys = "0.6.9"
 md-5 = "0.11.0"
 memchr = "2.8.3"

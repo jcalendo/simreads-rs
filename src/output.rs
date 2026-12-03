@@ -8,8 +8,7 @@
 //! it decompresses to exactly the same bytes as Rsubread's single-member file.
 
 use anyhow::{Context, Result, anyhow};
-use flate2::Compression;
-use flate2::write::GzEncoder;
+use libdeflater::{CompressionLvl, Compressor};
 use std::collections::BTreeMap;
 use std::fs::File;
 use std::io::{BufWriter, Write};
@@ -41,13 +40,18 @@ fn out_name(prefix: &Path, r: &str, compress: bool) -> PathBuf {
     PathBuf::from(s)
 }
 
-fn gz_member(data: &[u8], level: u32) -> Vec<u8> {
+/// One complete gzip member (libdeflate: whole-buffer deflate, faster than zlib at the
+/// same level and ratio). Only the decompressed bytes are part of the fidelity contract.
+fn gz_member(c: &mut Compressor, data: &[u8]) -> Vec<u8> {
     if data.is_empty() {
         return Vec::new();
     }
-    let mut e = GzEncoder::new(Vec::with_capacity(data.len() / 3), Compression::new(level));
-    e.write_all(data).expect("in-memory write");
-    e.finish().expect("in-memory write")
+    let mut out = vec![0u8; c.gzip_compress_bound(data.len())];
+    let n = c
+        .gzip_compress(data, &mut out)
+        .expect("output buffer sized by gzip_compress_bound");
+    out.truncate(n);
+    out
 }
 
 impl FastqOutput {
@@ -71,14 +75,15 @@ impl FastqOutput {
                 let rx = Arc::clone(&job_rx);
                 let dtx = done_tx.clone();
                 workers.push(std::thread::spawn(move || {
+                    let mut c = Compressor::new(CompressionLvl::new(level as i32).expect("level checked by the CLI"));
                     loop {
                         let job = {
                             let guard = rx.lock().unwrap();
                             guard.recv()
                         };
                         let Ok(job) = job else { break };
-                        let r1 = gz_member(&job.r1, level);
-                        let r2 = gz_member(&job.r2, level);
+                        let r1 = gz_member(&mut c, &job.r1);
+                        let r2 = gz_member(&mut c, &job.r2);
                         if dtx.send(Job { seq: job.seq, r1, r2 }).is_err() {
                             break;
                         }

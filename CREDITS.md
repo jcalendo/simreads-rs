@@ -34,7 +34,8 @@ also cite R when you use this tool:
 
 ## Rust libraries
 
-`clap`, `anyhow`, `flate2` (with the `zlib-rs` backend), `libz-rs-sys` (zlib's API on
+`clap`, `anyhow`, `libdeflater` (Rust bindings to Eric Biggers' libdeflate, MIT
+licence, used to compress the FASTQ output), `libz-rs-sys` (zlib's API on
 zlib-rs, used to reproduce Rsubread's block-wise gzip reader), `memchr`, `md-5` (RustCrypto),
 and `rustc_apfloat` (the Rust port of LLVM's APFloat, used to emulate x87
 80-bit `long double` arithmetic). See `Cargo.toml` and `Cargo.lock` for the
