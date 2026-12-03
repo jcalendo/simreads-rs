@@ -39,6 +39,8 @@ Pre-release. Validated against **Rsubread 2.28.0** (Bioconductor 3.24) and
 **R 4.6.2** on x86_64 Linux and x86_64 macOS (each against R on the same
 machine). See [docs/VALIDATION.md](docs/VALIDATION.md) for
 what was tested and where testing is thin.
+Rsubread 2.29.0 is also covered: its `simReads()` and `scanFasta()` sources
+are identical to 2.28.0's (only the version number changed).
 
 ## Install
 

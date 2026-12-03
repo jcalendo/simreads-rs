@@ -18,6 +18,10 @@ under these conditions.
 | OS / libc | Pop!_OS 24.04 LTS, glibc 2.39, x86_64, kernel 7.2.15 |
 | Rust | rustc 1.100.1. Crates: see `Cargo.lock` (zlib-rs 0.6.9, rustc_apfloat 0.2.3, md-5 0.11.0; output compression later moved from zlib-rs to libdeflate 1.26, which changes only the gzip bytes) |
 
+Rsubread 2.29.0 (git `73e65a8`) is also covered: `git diff ee4f9a7 73e65a8`
+changes only the version in `DESCRIPTION`, so every source file used here is
+identical to 2.28.0. The validation was not re-run against a 2.29.0 build.
+
 Validation was last run in full on 2026-12-02.
 
 A second, independent platform was validated on 2026-12-03 (see
