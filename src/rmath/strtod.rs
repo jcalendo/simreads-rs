@@ -21,13 +21,19 @@ use super::ld::LD;
 /// Returns `None` where R stops with "scan() expected 'a real'", `Some(None)` for NA,
 /// and `Some(Some(x))` for a number (which can be NaN, e.g. from "nan").
 pub fn r_numeric_field(field: &[u8]) -> Option<Option<f64>> {
-    let buf: Vec<u8> = field.iter().copied().filter(|&c| c != b' ' && c != b'\t').collect();
+    let filtered: Vec<u8>;
+    let buf: &[u8] = if field.iter().any(|&c| c == b' ' || c == b'\t') {
+        filtered = field.iter().copied().filter(|&c| c != b' ' && c != b'\t').collect();
+        &filtered
+    } else {
+        field
+    };
     if buf.is_empty() || buf == b"NA" || buf == b"NaN" {
         return Some(None);
     }
-    match r_strtod5(&buf, false) {
+    match r_strtod5(buf, false) {
         // R backed out: the value is NA_REAL and endp is the whole (blank or not) field
-        (_, None) => is_blank(&buf).then_some(None),
+        (_, None) => is_blank(buf).then_some(None),
         (v, Some(end)) => is_blank(&buf[end..]).then_some(Some(v)),
     }
 }
@@ -52,6 +58,35 @@ pub fn isspace(c: u8) -> bool {
 
 fn starts_ci(s: &[u8], pat: &[u8]) -> bool {
     s.len() >= pat.len() && s[..pat.len()].eq_ignore_ascii_case(pat)
+}
+
+/// R's scale factor for `10^n` (0 <= n): `fac` after its square-and-multiply loop
+/// (`for (n = expn, fac = 1; n; n >>= 1, p10 *= p10) if (n & 1) fac *= p10;`), in long double.
+fn pow10_fac_uncached(n: i32) -> LD {
+    let mut p10 = LD::from_f64(10.0);
+    let mut fac = LD::from_f64(1.0);
+    let mut n = n;
+    while n != 0 {
+        if n & 1 != 0 {
+            fac = fac.mul(p10);
+        }
+        n >>= 1;
+        p10 = p10.mul(p10);
+    }
+    fac
+}
+
+/// [`pow10_fac_uncached`], tabulated once for the exponents a field can reach
+/// (|expn| <= 9999 + digits; larger values are computed directly). Same values.
+fn pow10_fac(n: i32) -> LD {
+    const N: usize = 400;
+    static TABLE: std::sync::OnceLock<Vec<LD>> = std::sync::OnceLock::new();
+    let t = TABLE.get_or_init(|| (0..N as i32).map(pow10_fac_uncached).collect());
+    if (n as usize) < N {
+        t[n as usize]
+    } else {
+        pow10_fac_uncached(n)
+    }
 }
 
 /// Returns (value, Some(end index)) or (NA, None) when backed out (`p = str`).
@@ -164,20 +199,44 @@ fn r_strtod5(s: &[u8], na: bool) -> (f64, Option<usize>) {
         return (sign * ans.to_f64(), Some(p));
     }
 
+    // `ans = 10*ans + digit` in long double. While the value stays an integer below 2^63,
+    // every such step is exact in x87's 64-bit significand, so it is accumulated in an
+    // integer; from the first step that would exceed that, long double takes over from
+    // exactly the same value.
+    let mut acc: u64 = 0;
+    let mut in_ld = false;
+    let mut digit = |ans: &mut LD, d: u8| {
+        if !in_ld {
+            match acc.checked_mul(10).map(|v| v + d as u64) {
+                Some(v) if v <= i64::MAX as u64 => {
+                    acc = v;
+                    return;
+                }
+                _ => {
+                    *ans = LD::from_i64(acc as i64);
+                    in_ld = true;
+                }
+            }
+        }
+        *ans = ten.mul(*ans).add(LD::from_i64(d as i64));
+    };
     let mut ndigits: i32 = 0;
     while at(p).is_ascii_digit() {
-        ans = ten.mul(ans).add(LD::from_i64((at(p) - b'0') as i64));
+        digit(&mut ans, at(p) - b'0');
         p += 1;
         ndigits += 1;
     }
     if at(p) == dec {
         p += 1;
         while at(p).is_ascii_digit() {
-            ans = ten.mul(ans).add(LD::from_i64((at(p) - b'0') as i64));
+            digit(&mut ans, at(p) - b'0');
             p += 1;
             ndigits += 1;
             expn -= 1;
         }
+    }
+    if !in_ld {
+        ans = LD::from_i64(acc as i64);
     }
     if ndigits == 0 {
         return (f64::NAN, None);
@@ -224,25 +283,9 @@ fn r_strtod5(s: &[u8], na: bool) -> (f64, Option<usize>) {
         }
         ans = ans.mul(fac);
     } else if expn < 0 {
-        let mut n = -expn;
-        while n != 0 {
-            if n & 1 != 0 {
-                fac = fac.mul(p10);
-            }
-            n >>= 1;
-            p10 = p10.mul(p10);
-        }
-        ans = ans.div(fac);
+        ans = ans.div(pow10_fac(-expn));
     } else if ans.ne_zero() {
-        let mut n = expn;
-        while n != 0 {
-            if n & 1 != 0 {
-                fac = fac.mul(p10);
-            }
-            n >>= 1;
-            p10 = p10.mul(p10);
-        }
-        ans = ans.mul(fac);
+        ans = ans.mul(pow10_fac(expn));
     }
     if ans.gt_f64(f64::MAX) {
         return (sign * f64::INFINITY, Some(p));
