@@ -16,8 +16,9 @@ jobs:
     runs-on: ubuntu-24.04
     steps:
       - uses: actions/checkout@v4
-      - uses: dtolnay/rust-toolchain@1.100.1
+      - uses: dtolnay/rust-toolchain@master
         with:
+          toolchain: "1.100.1"
           components: clippy, rustfmt
       - run: cargo fmt --check
       - run: cargo clippy --release --all-targets -- -D warnings
@@ -33,7 +34,9 @@ jobs:
           sudo apt-get update
           sudo apt-get install -y pigz tabix
           bgzip --version | head -1; pigz --version
-      - uses: dtolnay/rust-toolchain@1.100.1
+      - uses: dtolnay/rust-toolchain@master
+        with:
+          toolchain: "1.100.1"
       - uses: r-lib/actions/setup-r@v2
         with:
           r-version: ${{ env.R_VERSION }}
