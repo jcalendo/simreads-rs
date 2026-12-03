@@ -14,3 +14,8 @@ libz-rs-sys = "0.6.9"
 md-5 = "0.11.0"
 memchr = "2.8.3"
 rustc_apfloat = "0.2.3"
+
+# `cargo build --profile profiling`: release code with line tables, for samplers.
+[profile.profiling]
+inherits = "release"
+debug = "line-tables-only"
