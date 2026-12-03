@@ -146,6 +146,8 @@ pub struct SeekGz {
     seg: Vec<u8>,
     seg_lbs: Vec<u32>,
     seg_ptr: usize,
+    /// Index of the first entry of `seg_lbs` that is >= `seg_ptr` (a forward-only cursor).
+    lb_cur: usize,
     has_seg: bool,
     done: bool,
 }
@@ -201,6 +203,7 @@ impl SeekGz {
             seg: Vec::new(),
             seg_lbs: Vec::new(),
             seg_ptr: 0,
+            lb_cur: 0,
             has_seg: false,
             done: false,
         })
@@ -217,6 +220,7 @@ impl SeekGz {
                 self.seg = seg;
                 self.seg_lbs = lbs;
                 self.seg_ptr = 0;
+                self.lb_cur = 0;
                 self.has_seg = true;
                 Ok(true)
             }
@@ -416,44 +420,21 @@ impl SeekGz {
                 return Ok(written);
             }
             let lbs = &self.seg_lbs;
-            let ptr = self.seg_ptr as i64;
-            let nl = lbs.len();
-            let mut is_end_line = false;
-            let consumed: usize;
-            if nl > 0 && ptr <= lbs[nl - 1] as i64 {
-                if ptr <= lbs[0] as i64 {
-                    consumed = (lbs[0] as i64 - ptr + 1) as usize;
-                } else {
-                    let (mut high, mut low) = (nl as i64 - 1, 0i64);
-                    let mut idx;
-                    loop {
-                        if high <= low + 1 {
-                            idx = low.min(high);
-                            break;
-                        }
-                        let mid = (high + low) / 2;
-                        let v = lbs[mid as usize] as i64;
-                        if v > ptr {
-                            high = mid;
-                        } else if v < ptr {
-                            low = mid;
-                        } else {
-                            idx = high; // the upstream bug: should be `mid`
-                            break;
-                        }
-                    }
-                    if idx > 0 {
-                        idx -= 1;
-                    }
-                    while (lbs[(idx + 1) as usize] as i64) < ptr {
-                        idx += 1;
-                    }
-                    consumed = (lbs[(idx + 1) as usize] as i64 - ptr + 1) as usize;
-                }
-                is_end_line = true;
-            } else {
-                consumed = self.seg.len() - self.seg_ptr;
+            let ptr = self.seg_ptr;
+            while self.lb_cur < lbs.len() && (lbs[self.lb_cur] as usize) < ptr {
+                self.lb_cur += 1;
             }
+            let (consumed, is_end_line) = if self.lb_cur == lbs.len() {
+                // No line end at or after ptr in this segment.
+                (self.seg.len() - ptr, false)
+            } else if self.seg[ptr] != b'\n' {
+                // No line end equals ptr, so upstream's search finds the first line end
+                // after ptr (see `upstream_line_end`): the cursor entry.
+                (lbs[self.lb_cur] as usize - ptr + 1, true)
+            } else {
+                // ptr is an empty line: the case where upstream's search can overshoot.
+                upstream_line_end(lbs, ptr, self.seg.len())
+            };
             let cp = consumed.min(buf_len - written);
             out.extend_from_slice(&self.seg[self.seg_ptr..self.seg_ptr + cp]);
             written += cp;
@@ -465,6 +446,51 @@ impl SeekGz {
                 return Ok(written);
             }
         }
+    }
+}
+
+/// The core of upstream `seekgz_gets` for one segment, bug included: given the line
+/// ends `lbs` of a segment of `seg_len` bytes and the read position `ptr`, returns the
+/// number of bytes consumed and whether a line end was reached.
+///
+/// Without an exact hit (`lbs[mid] == ptr`) the search keeps `lbs[low] < ptr <= lbs[high]`
+/// and ends on the first line end at or after `ptr`. An exact hit happens only when the
+/// byte at `ptr` is `\n` (an empty line); then upstream sets `idx = high`, not `mid`, and
+/// can skip line ends. [`SeekGz::gets`] calls this only in that case.
+fn upstream_line_end(lbs: &[u32], ptr: usize, seg_len: usize) -> (usize, bool) {
+    let ptr = ptr as i64;
+    let nl = lbs.len();
+    if nl > 0 && ptr <= lbs[nl - 1] as i64 {
+        if ptr <= lbs[0] as i64 {
+            return ((lbs[0] as i64 - ptr + 1) as usize, true);
+        }
+        let (mut high, mut low) = (nl as i64 - 1, 0i64);
+        let mut idx;
+        loop {
+            if high <= low + 1 {
+                idx = low.min(high);
+                break;
+            }
+            let mid = (high + low) / 2;
+            let v = lbs[mid as usize] as i64;
+            if v > ptr {
+                high = mid;
+            } else if v < ptr {
+                low = mid;
+            } else {
+                idx = high; // the upstream bug: should be `mid`
+                break;
+            }
+        }
+        if idx > 0 {
+            idx -= 1;
+        }
+        while (lbs[(idx + 1) as usize] as i64) < ptr {
+            idx += 1;
+        }
+        ((lbs[(idx + 1) as usize] as i64 - ptr + 1) as usize, true)
+    } else {
+        (seg_len - ptr as usize, false)
     }
 }
 
@@ -538,6 +564,42 @@ mod tests {
             v.push(b.clone());
         }
         v
+    }
+
+    /// The cursor fast path of `SeekGz::gets` against the literal upstream search, on random
+    /// segments rich in empty lines, walking every position the reader can reach.
+    #[test]
+    fn line_end_fast_path_matches_upstream() {
+        let mut x: u64 = 0x9e3779b97f4a7c15;
+        let mut next = || {
+            x ^= x << 13;
+            x ^= x >> 7;
+            x ^= x << 17;
+            x
+        };
+        for _ in 0..3000 {
+            let len = 1 + (next() % 400) as usize;
+            let p_nl = 1 + next() % 6; // 1/p_nl of bytes are '\n'
+            let seg: Vec<u8> = (0..len)
+                .map(|_| if next() % p_nl == 0 { b'\n' } else { b'A' })
+                .collect();
+            let lbs: Vec<u32> = memchr::memchr_iter(b'\n', &seg).map(|i| i as u32).collect();
+            let (mut ptr, mut cur) = (0usize, 0usize);
+            while ptr < len {
+                while cur < lbs.len() && (lbs[cur] as usize) < ptr {
+                    cur += 1;
+                }
+                let fast = if cur == lbs.len() {
+                    (len - ptr, false)
+                } else if seg[ptr] != b'\n' {
+                    (lbs[cur] as usize - ptr + 1, true)
+                } else {
+                    upstream_line_end(&lbs, ptr, len)
+                };
+                assert_eq!(fast, upstream_line_end(&lbs, ptr, len), "seg {seg:?} ptr {ptr}");
+                ptr += fast.0;
+            }
+        }
     }
 
     #[test]
