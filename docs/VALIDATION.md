@@ -162,6 +162,15 @@ them.
 | Real quality references (`run_qualf.sh`): ENCODE-derived 20k-string files at 50, 125 and 150 bp (downloaded, pinned by SHA-256), single- and paired-end, 200k reads each, yeast | 6/6 pass |
 | `bench.sh`, yeast 1M pairs, six thread/level settings | all identical to R |
 
+**Re-run after the performance work (commit `d085b30`).** The suites above
+(edge scans, gzip corpus, grid, real data including GENCODE 10M pairs, extras,
+real quality references, `bench.sh`) were all repeated against R on the same
+machine. Every case passed, and the decompressed-output MD5s of the real-data
+cases are unchanged. Each performance commit was also checked with
+`tests/validation/golden.sh`, which runs the old and new binaries on 86 cases
+and requires byte-identical stdout, stderr, exit status and decompressed
+FASTQ. Every few commits, part of the R suite was re-run as well.
+
 Found and fixed during this run:
 * **Seed −2147483648.** This is R's integer `NA`, and `set.seed()` refuses it.
   `simreads` accepted it and produced reads. It is now refused.

@@ -59,3 +59,67 @@ decompressed output is the same at every level.
 
 Memory is mostly the transcript sequences (1.58 GB for GENCODE) plus about 12
 bytes per fragment.
+
+## macOS x86_64, after the 2026-12 performance work
+
+These numbers come from a second machine and reflect the code from commit
+`d085b30` on. The Linux tables above were measured earlier, with zlib
+compression and single-threaded read formatting, and have not been re-run.
+
+* **Machine:** desktop, Intel Core i5-9600K (6 cores, 6 threads), 32 GB RAM,
+  macOS 15.8.3. R 4.6.2 with Rsubread 2.28.0; rustc 1.100.1.
+* **Correctness:** at `d085b30` the full differential suite (grid, real data
+  including GENCODE 10M pairs, gzip corpus, extras, quality references) passed
+  against R on this machine. Each change was also checked with `golden.sh`
+  (old and new binaries on 86 cases, byte-identical outputs).
+
+### R vs simreads (`bench.sh`, yeast, 1M pairs, 75 bp)
+
+Every simreads output was checked to match R's decompressed output.
+
+| Setting | Time | Peak RSS | Size (R1+R2) |
+|---|---|---|---|
+| R `simReads` | 40.9 s | 272 MB | |
+| 6 threads, level 6 (default) | 1.64 s | 146 MB | 113.1 MB |
+| 1 thread, level 6 | 4.28 s | 88 MB | 113.1 MB |
+| 16 threads, level 6 | 1.66 s | 278 MB | 113.1 MB |
+| 6 threads, level 1 | 0.95 s | 137 MB | 123.9 MB |
+| uncompressed | 0.95 s | 196 MB | 332.0 MB |
+
+### Before and after (`perf.sh`)
+
+`571755f` is the code before the performance work. The figures are medians of
+3 runs, with the two binaries alternated. Paired-end, 75 bp, seed 1,
+`--simplify-transcript-names`.
+
+| Case | Before | After | Change |
+|---|---|---|---|
+| yeast, 1M pairs, defaults | 2.29 s, 255 MB | 1.89 s, 151 MB | −17% |
+| GENCODE, 10M pairs, defaults | 26.10 s, 2.13 GB | 17.83 s, 1.83 GB | −32% |
+| GENCODE, 10M pairs, uncompressed | 20.52 s | 11.95 s | −42% |
+| GENCODE, 1M pairs, 1 thread, level 1 | 9.05 s | 6.12 s | −32% |
+| `scan`, GENCODE | 6.75 s | 5.65 s | −16% |
+
+Main changes, in commit order:
+
+* gzip members are compressed with libdeflate instead of zlib-rs.
+* Upcoming reads are prefetched, and the pick loop no longer divides per read.
+* Transcripts are hashed (MD5) in the background.
+* The gzip reader finds line ends in O(1).
+* `R_strtod` has a fast path for exact integers.
+* The non-ASCII check of the sequence buffer works a word at a time.
+* Read generation is split in two: one thread replays `myrand` and records
+  only its decisions, and worker threads write and compress the FASTQ.
+* `myrand`'s `seed % 104729` uses an exact direct remainder (Lemire et al.).
+* The expression file is parsed while the FASTA loads.
+
+Where the time goes now:
+
+* **Defaults:** limited by compression. libdeflate level 6 takes about 80% of
+  all CPU time.
+* **Uncompressed or level 1:** limited by the serial `myrand` pass (about 1.5×10⁹
+  draws for 10M 75-bp pairs, one dependent chain), plus single-threaded
+  inflate of the FASTA and R's serial fragment draws.
+
+On this data, libdeflate level 5 gives files the same size as zlib level 6
+(+0.3%) with about 30% less compression CPU time. The default stays at 6.
