@@ -42,16 +42,17 @@ fn out_name(prefix: &Path, r: &str, compress: bool) -> PathBuf {
 
 /// One complete gzip member (libdeflate: whole-buffer deflate, faster than zlib at the
 /// same level and ratio). Only the decompressed bytes are part of the fidelity contract.
-fn gz_member(c: &mut Compressor, data: &[u8]) -> Vec<u8> {
+/// `scratch` is reused across calls; the returned member is an exact-size copy, so queued
+/// members do not each hold a worst-case-sized buffer.
+fn gz_member(c: &mut Compressor, scratch: &mut Vec<u8>, data: &[u8]) -> Vec<u8> {
     if data.is_empty() {
         return Vec::new();
     }
-    let mut out = vec![0u8; c.gzip_compress_bound(data.len())];
+    scratch.resize(c.gzip_compress_bound(data.len()), 0);
     let n = c
-        .gzip_compress(data, &mut out)
+        .gzip_compress(data, scratch)
         .expect("output buffer sized by gzip_compress_bound");
-    out.truncate(n);
-    out
+    scratch[..n].to_vec()
 }
 
 impl FastqOutput {
@@ -76,14 +77,15 @@ impl FastqOutput {
                 let dtx = done_tx.clone();
                 workers.push(std::thread::spawn(move || {
                     let mut c = Compressor::new(CompressionLvl::new(level as i32).expect("level checked by the CLI"));
+                    let mut scratch = Vec::new();
                     loop {
                         let job = {
                             let guard = rx.lock().unwrap();
                             guard.recv()
                         };
                         let Ok(job) = job else { break };
-                        let r1 = gz_member(&mut c, &job.r1);
-                        let r2 = gz_member(&mut c, &job.r2);
+                        let r1 = gz_member(&mut c, &mut scratch, &job.r1);
+                        let r2 = gz_member(&mut c, &mut scratch, &job.r2);
                         if dtx.send(Job { seq: job.seq, r1, r2 }).is_err() {
                             break;
                         }
