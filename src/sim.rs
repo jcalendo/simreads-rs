@@ -1,7 +1,8 @@
 //! `simreads sim`: the equivalent of `set.seed(seed); Rsubread::simReads(...)`.
 //! Argument checks and their messages follow R/simReads.R:133-180.
 
-use crate::fasta::{Transcripts, load_fasta};
+use crate::fasta::{Transcripts, load_fasta, md5_all};
+use crate::fragments::Fragments;
 use crate::fragments::{FragParams, sim_fragments};
 use crate::reads::{
     MAX_SIMULATION_READ_LEN, MyRand, QualitySource, ReadParams, count_replicate_expressed, generate_reads,
@@ -246,17 +247,65 @@ pub fn prepare(cfg: &SimConfig) -> Result<Prepared> {
         _ => bail!("The value of strandSpecific must be 0, 1 or 2."),
     };
 
-    let tx = load_fasta(&cfg.transcript_file, cfg.simplify_transcript_names, cfg.threads)?;
+    let mut tx = load_fasta(&cfg.transcript_file, cfg.simplify_transcript_names)?;
     if tx.names.is_empty() {
         bail!("the FASTA file contains no transcripts");
     }
+    // The MD5s are needed only for the replicate warning, after the fragments are drawn:
+    // compute them in the background meanwhile.
+    let (quals, frags, mr, md5) = std::thread::scope(|sc| -> Result<_> {
+        let tx = &tx;
+        let md5 = sc.spawn(move || md5_all(tx, cfg.threads));
+        let r = prepare_with_fasta(
+            cfg,
+            tx,
+            library_size,
+            read_length,
+            fragment_length_min,
+            fragment_length_max,
+        )?;
+        let md5 = md5.join().map_err(|_| anyhow::anyhow!("MD5 worker panicked"))?;
+        Ok((r.0, r.1, r.2, md5))
+    })?;
+    tx.md5 = md5;
+    let total_dup = count_replicate_expressed(&tx, &frags.n_fragments);
+    if total_dup > 0 {
+        eprintln!(
+            "Warning: there are {total_dup} transcripts that have replicate sequences and the wanted expression levels are non-zero. You may use scanFasta() to find their names."
+        );
+    }
+    let rp = ReadParams {
+        read_length: read_length as usize,
+        paired_end: cfg.paired_end,
+        strand_specific,
+        truth_in_read_names: cfg.truth_in_read_names,
+    };
+    Ok(Prepared {
+        tx,
+        frags,
+        quals,
+        mr,
+        rp,
+    })
+}
+
+/// The part of [`prepare`] that runs while the MD5s are computed: everything from the
+/// name checks to seeding `myrand`.
+fn prepare_with_fasta(
+    cfg: &SimConfig,
+    tx: &Transcripts,
+    library_size: i32,
+    read_length: i32,
+    fragment_length_min: i32,
+    fragment_length_max: i32,
+) -> Result<(Vec<Vec<u8>>, Fragments, MyRand)> {
     check_names_survive_read_delim(&tx.names)?;
     if tx.seq.iter().any(|&b| b >= 0x80) {
         bail!(
             "the FASTA sequences contain non-ASCII bytes; Rsubread's reverse complement is undefined for them; not supported"
         );
     }
-    let expr = read_expression(&cfg.expression_file, &tx)?;
+    let expr = read_expression(&cfg.expression_file, tx)?;
     let min_e = expr.iter().cloned().fold(f64::INFINITY, f64::min);
     let max_e = expr.iter().cloned().fold(f64::NEG_INFINITY, f64::max);
     if min_e < 0. {
@@ -304,24 +353,5 @@ pub fn prepare(cfg: &SimConfig) -> Result<Prepared> {
     };
     let frags = sim_fragments(&mut rng, &lengths, &expr, &fp)?;
     let mr = MyRand::srand_from_r(&mut rng);
-
-    let total_dup = count_replicate_expressed(&tx, &frags.n_fragments);
-    if total_dup > 0 {
-        eprintln!(
-            "Warning: there are {total_dup} transcripts that have replicate sequences and the wanted expression levels are non-zero. You may use scanFasta() to find their names."
-        );
-    }
-    let rp = ReadParams {
-        read_length: read_length as usize,
-        paired_end: cfg.paired_end,
-        strand_specific,
-        truth_in_read_names: cfg.truth_in_read_names,
-    };
-    Ok(Prepared {
-        tx,
-        frags,
-        quals,
-        mr,
-        rp,
-    })
+    Ok((quals, frags, mr))
 }

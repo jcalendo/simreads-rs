@@ -173,9 +173,9 @@ impl Transcripts {
 /// Loads the FASTA for simulation. It accepts exactly the inputs that both
 /// `scanFasta()` and `init_grc_by_file()` handle with defined behaviour, and
 /// fails loudly otherwise.
-/// The per-transcript MD5s (used only for the duplicate-sequence warning) are
-/// computed afterwards on `threads` threads.
-pub fn load_fasta(path: &Path, simplify: bool, threads: usize) -> Result<Transcripts> {
+/// The per-transcript MD5s (used only for the duplicate-sequence warning) are not
+/// computed here: see [`md5_all`], which the caller runs in the background.
+pub fn load_fasta(path: &Path, simplify: bool) -> Result<Transcripts> {
     let mut rd =
         AutozipReader::open(path).map_err(|_| anyhow::anyhow!("Error: cannot open the fasta file as input"))?;
     let mut t = Transcripts {
@@ -185,6 +185,16 @@ pub fn load_fasta(path: &Path, simplify: bool, threads: usize) -> Result<Transcr
         md5: vec![],
         seq: vec![],
     };
+    // Reserve the sequence buffer once instead of growing (and copying) it by doubling.
+    // Only virtual memory is reserved; a failed reservation just falls back to growth.
+    if let Ok(m) = std::fs::metadata(path) {
+        let est = if rd.is_gzip() {
+            m.len().saturating_mul(10)
+        } else {
+            m.len()
+        };
+        let _ = t.seq.try_reserve(usize::try_from(est).unwrap_or(usize::MAX / 2));
+    }
     let mut names: HashMap<Vec<u8>, ()> = HashMap::new();
     let mut open = false;
     let mut line = Vec::with_capacity(LINE_WIDTH);
@@ -243,13 +253,17 @@ pub fn load_fasta(path: &Path, simplify: bool, threads: usize) -> Result<Transcr
     if open {
         close(&mut t)?;
     }
-    // MD5 of each (uppercased) sequence, as upstream computes it while reading.
+    Ok(t)
+}
+
+/// MD5 of each (uppercased) sequence, as upstream computes it while reading, on
+/// `threads` threads. Used only for the duplicate-sequence warning.
+pub fn md5_all(t: &Transcripts, threads: usize) -> Vec<[u8; 16]> {
     let n = t.names.len();
     let mut md5 = vec![[0u8; 16]; n];
     let chunk = n.div_ceil(threads.max(1)).max(1);
     std::thread::scope(|sc| {
         for (ci, out) in md5.chunks_mut(chunk).enumerate() {
-            let t = &t;
             sc.spawn(move || {
                 for (k, o) in out.iter_mut().enumerate() {
                     *o = Md5::digest(t.seq(ci * chunk + k)).into();
@@ -257,6 +271,5 @@ pub fn load_fasta(path: &Path, simplify: bool, threads: usize) -> Result<Transcr
             });
         }
     });
-    t.md5 = md5;
-    Ok(t)
+    md5
 }
