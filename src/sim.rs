@@ -300,7 +300,7 @@ fn prepare_with_fasta(
     fragment_length_max: i32,
 ) -> Result<(Vec<Vec<u8>>, Fragments, MyRand)> {
     check_names_survive_read_delim(&tx.names)?;
-    if tx.seq.iter().any(|&b| b >= 0x80) {
+    if !tx.seq.is_ascii() {
         bail!(
             "the FASTA sequences contain non-ASCII bytes; Rsubread's reverse complement is undefined for them; not supported"
         );
