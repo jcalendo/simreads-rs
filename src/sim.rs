@@ -306,38 +306,42 @@ pub fn prepare(cfg: &SimConfig) -> Result<Prepared> {
         _ => bail!("The value of strandSpecific must be 0, 1 or 2."),
     };
 
-    // The expression file is parsed while the FASTA loads; its errors are reported at the
-    // point a sequential run would reach them.
-    let (tx, quals, frags, mr) = std::thread::scope(|sc| -> Result<_> {
-        let parsed = sc.spawn(|| parse_expression(&cfg.expression_file));
-        let mut tx = load_fasta(&cfg.transcript_file, cfg.simplify_transcript_names)?;
-        if tx.names.is_empty() {
-            bail!("the FASTA file contains no transcripts");
-        }
-        // The MD5s are needed only for the replicate warning, after the fragments are drawn:
-        // compute them in the background meanwhile.
-        let (quals, frags, mr, md5) = std::thread::scope(|sc| -> Result<_> {
-            let tx = &tx;
-            let md5 = sc.spawn(move || md5_all(tx, cfg.threads));
-            let r = prepare_with_fasta(
-                cfg,
-                tx,
-                || {
-                    parsed
-                        .join()
-                        .map_err(|_| anyhow::anyhow!("expression parser panicked"))?
-                },
-                library_size,
-                read_length,
-                fragment_length_min,
-                fragment_length_max,
-            )?;
-            let md5 = md5.join().map_err(|_| anyhow::anyhow!("MD5 worker panicked"))?;
-            Ok((r.0, r.1, r.2, md5))
-        })?;
-        (tx.md5, tx.classes) = md5;
-        Ok((tx, quals, frags, mr))
+    // A regular expression file is parsed while the FASTA loads; its errors are reported at
+    // the point a sequential run would reach them. The thread is detached, so an earlier
+    // error is reported at once instead of waiting for the parse. Anything else (a FIFO, a
+    // terminal, a device) is read only after the FASTA checks, as before: reading it may
+    // never end, or wait for a writer.
+    let background = std::fs::metadata(&cfg.expression_file).is_ok_and(|m| m.is_file());
+    let parsed = background.then(|| {
+        let path = cfg.expression_file.clone();
+        std::thread::spawn(move || parse_expression(&path))
+    });
+    let expression = || match parsed {
+        Some(h) => h.join().map_err(|_| anyhow::anyhow!("expression parser panicked"))?,
+        None => parse_expression(&cfg.expression_file),
+    };
+    let mut tx = load_fasta(&cfg.transcript_file, cfg.simplify_transcript_names)?;
+    if tx.names.is_empty() {
+        bail!("the FASTA file contains no transcripts");
+    }
+    // The MD5s are needed only for the replicate warning, after the fragments are drawn:
+    // compute them in the background meanwhile.
+    let (quals, frags, mr, md5) = std::thread::scope(|sc| -> Result<_> {
+        let tx = &tx;
+        let md5 = sc.spawn(move || md5_all(tx, cfg.threads));
+        let r = prepare_with_fasta(
+            cfg,
+            tx,
+            expression,
+            library_size,
+            read_length,
+            fragment_length_min,
+            fragment_length_max,
+        )?;
+        let md5 = md5.join().map_err(|_| anyhow::anyhow!("MD5 worker panicked"))?;
+        Ok((r.0, r.1, r.2, md5))
     })?;
+    (tx.md5, tx.classes) = md5;
     let total_dup = count_replicate_expressed(&tx, &frags.n_fragments);
     if total_dup > 0 {
         eprintln!(
