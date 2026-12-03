@@ -3,6 +3,7 @@
 # Usage: run_sim_grid.sh OUTDIR
 set -u
 here="$(cd "$(dirname "$0")" && pwd)"
+. "$here/preflight.sh"
 root="$here/../.."
 O="$1"; mkdir -p "$O"
 fa="$root/tests/data/edge/basic.fa"

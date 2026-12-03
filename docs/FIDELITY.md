@@ -108,7 +108,9 @@ not through zlib's `gzgets`. `simreads` reproduces it step by step:
   failure to open (src/RsimReads.c). `simreads` reports this as an error.
 * In Rsubread, both quality-file errors only print a message from C and
   return. `simReads()` does not raise an R error, and the FASTQ files are
-  created but contain no reads. `simreads` exits with status 1 instead and
+  created but contain no reads (on macOS, with Rsubread 2.28.0 built by
+  clang, no FASTQ files were created at all; see VALIDATION.md §5). `simreads`
+  exits with status 1 instead and
   prints the same message. This is the one place where `simreads` turns
   silent empty output into a failure.
 * The embedded references for 75 and 100 bp are byte-identical copies of

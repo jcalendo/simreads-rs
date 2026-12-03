@@ -5,7 +5,7 @@
 # Every simreads output is checked against R's before its time is reported.
 set -u
 here="$(cd "$(dirname "$0")" && pwd)"
-bin="${SIMREADS:-$here/../../target/release/simreads}"
+. "$here/preflight.sh"
 O="$1"; fa="$2"; ex="$3"; lib="$4"; shift 4
 extra=("$@")
 mkdir -p "$O"
@@ -14,10 +14,14 @@ for f in "${extra[@]}"; do
   [ "$f" = --paired-end ] && pe=1
   [ "$f" = --simplify-transcript-names ] && simp=1
 done
-t() { /usr/bin/time -f "%e %M" "$@" 2>&1 >/dev/null | tail -1; }
+# GNU time (gtime on macOS via `brew install gnu-time`): "%e %M" = seconds, peak RSS in KB.
+gtime_bin=$(command -v gtime || { /usr/bin/time -f %e true >/dev/null 2>&1 && echo /usr/bin/time; }) \
+  || { echo "bench.sh needs GNU time (gtime)" >&2; exit 2; }
+t() { "$gtime_bin" -f "%e %M" "$@" 2>&1 >/dev/null | tail -1; }
+bytes() { local n=0 f; for f in "$@"; do n=$((n + $(wc -c < "$f"))); done; echo $n; }
 rt=$(t Rscript "$here/ref_sim.R" fasta="$fa" expr="$ex" prefix="$O/ref" seed=1 lib="$lib" rl=75 truth=0 err=1 qref= \
      pe=$pe min=75 max=500 mean=180 sd=40 simplify=$simp ss=0)
-ref_md5=$(cat "$O"/ref_R?.fastq.gz | zcat | md5sum)
+ref_md5=$(cat "$O"/ref_R?.fastq.gz | gzip -dc | md5sum)
 echo "R simReads: ${rt% *} s, peak RSS $(( ${rt#* } / 1024 )) MB"
 for cfg in "6 6" "1 6" "16 6" "6 1" "16 1" "6 nc"; do
   set -- $cfg; th=$1; lv=$2
@@ -29,8 +33,8 @@ for cfg in "6 6" "1 6" "16 6" "6 1" "16 1" "6 nc"; do
         --library-size "$lib" "${extra[@]}" "${opt[@]}")
     ts+=("$r")
   done
-  if [ "$lv" = nc ]; then md5=$(cat "$O"/rs_R?.fastq | md5sum); else md5=$(cat "$O"/rs_R?.fastq.gz | zcat | md5sum); fi
+  if [ "$lv" = nc ]; then md5=$(cat "$O"/rs_R?.fastq | md5sum); else md5=$(cat "$O"/rs_R?.fastq.gz | gzip -dc | md5sum); fi
   [ "$md5" = "$ref_md5" ] || { echo "OUTPUT DIFFERS from R (threads=$th level=$lv)"; exit 1; }
   med=$(printf '%s\n' "${ts[@]}" | sort -n | sed -n 2p)
-  echo "simreads threads=$th level=$lv: ${med% *} s, peak RSS $(( ${med#* } / 1024 )) MB, size $(du -cb "$O"/rs_R?.fastq* | tail -1 | cut -f1) B"
+  echo "simreads threads=$th level=$lv: ${med% *} s, peak RSS $(( ${med#* } / 1024 )) MB, size $(bytes "$O"/rs_R?.fastq*) B"
 done

@@ -36,7 +36,8 @@ everything this project builds on, including the parts of R it ports.
 ## Status
 
 Pre-release. Validated against **Rsubread 2.28.0** (Bioconductor 3.24) and
-**R 4.6.2** on x86_64 Linux. See [docs/VALIDATION.md](docs/VALIDATION.md) for
+**R 4.6.2** on x86_64 Linux and x86_64 macOS (each against R on the same
+machine). See [docs/VALIDATION.md](docs/VALIDATION.md) for
 what was tested and where testing is thin.
 
 ## Install

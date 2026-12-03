@@ -1,0 +1,5 @@
+# Byte-exact fixtures: never convert line endings (Windows core.autocrlf would change
+# the embedded quality references and the FASTA edge cases, and therefore the output).
+assets/qualf/*.txt -text
+tests/data/edge/** -text
+*.gz binary

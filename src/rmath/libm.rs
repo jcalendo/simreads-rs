@@ -1,9 +1,16 @@
 //! Direct bindings to the platform C math library (glibc libm on Linux).
 //!
 //! R calls these same functions. Binding them explicitly, not through Rust's
-//! `f64` methods, guarantees bit-identical results to R on the same machine:
-//! the same shared library and the same ifunc variant selection, with no
-//! compiler-side constant folding or reimplementation.
+//! `f64` methods, gives bit-identical results to R on the same machine: the
+//! same shared library and the same ifunc variant selection.
+//!
+//! LLVM still recognises these names as library calls. On Darwin it rewrites
+//! `pow(10.0, x)` (the error model, `reads.rs`) into `__exp10(x)`; `nm -u`
+//! on the binary shows `___exp10`. Rsubread built with clang on macOS gets
+//! the same rewrite, so the two agree there. LLVM does not make this rewrite
+//! for Linux or Windows targets, and GCC (which builds R on Linux) does not
+//! make it either. A mixed toolchain (for example GCC-built Rsubread on
+//! macOS) is untested; see docs/VALIDATION.md, "Cross-platform gaps".
 
 unsafe extern "C" {
     #[link_name = "exp"]

@@ -5,6 +5,7 @@
 # with 15-17 significant digits, so the values exercise R_strtod's rounding.
 set -u
 here="$(cd "$(dirname "$0")" && pwd)"
+. "$here/preflight.sh"
 O="$1"; G="$2"; Y="$3"
 mkdir -p "$O"
 "$here/diff_scan.sh" "$O/scan" "$Y" "$G" || scanfail=1

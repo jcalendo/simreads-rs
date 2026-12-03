@@ -56,8 +56,10 @@ struct SimArgs {
     /// Output prefix [output.prefix]
     #[arg(long)]
     output_prefix: PathBuf,
-    /// R's `set.seed()` value; reads equal `set.seed(SEED); simReads(...)` in R
-    #[arg(long, allow_hyphen_values = true)]
+    /// R's `set.seed()` value; reads equal `set.seed(SEED); simReads(...)` in R.
+    /// -2147483648 is R's integer NA, which `set.seed()` refuses
+    #[arg(long, allow_hyphen_values = true,
+          value_parser = clap::value_parser!(i32).range(-2147483647..=2147483647))]
     seed: i32,
     /// Number of reads/fragments [library.size]
     #[arg(long, default_value_t = 1e5)]

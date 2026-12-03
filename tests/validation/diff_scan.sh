@@ -4,7 +4,7 @@
 # For each FASTA and simplify in {0,1}: identical bytes on success; both fail on error.
 set -u
 here="$(cd "$(dirname "$0")" && pwd)"
-bin="${SIMREADS:-$here/../../target/release/simreads}"
+. "$here/preflight.sh"
 out="$1"; shift
 mkdir -p "$out"
 pass=0; fail=0

@@ -20,6 +20,16 @@ under these conditions.
 
 Validation was last run in full on 2026-12-02.
 
+A second, independent platform was validated on 2026-12-03 (see
+"macOS x86_64 run" below):
+
+| Component | Version |
+|---|---|
+| Rsubread | 2.28.0 (Bioconductor 3.24), built from source with Homebrew LLVM clang, `-O3 -mtune=native` |
+| R | 4.6.2 CRAN build `x86_64-apple-darwin20`, default RNG kinds, `sizeof(long double)` 16 (x87) |
+| OS / libc | macOS 15.8.3 (Intel Core i5-9600K), Apple libm (libSystem) |
+| Rust | rustc 1.100.1, same `Cargo.lock` |
+
 ## Layers of testing
 
 ### 1. Ported R routines, bit for bit (`cargo test`)
@@ -74,8 +84,8 @@ result in 30 of the 38 files that it accepts without `simplify`. In 164 of the
 
 | Dataset | Source | File SHA-256 |
 |---|---|---|
-| Human GENCODE v50 transcripts (670,670 transcripts, 1.58 GB uncompressed) | `ftp.ebi.ac.uk/pub/databases/gencode/Gencode_human/latest_release/gencode.v50.transcripts.fa.gz`. Its MD5 matched the release's `MD5SUMS` | `5a320f52…cf56` |
-| *S. cerevisiae* R64-1-1 cDNA (6,612 transcripts), Ensembl | `ftp.ensembl.org/pub/current_fasta/saccharomyces_cerevisiae/cdna/`, downloaded 2026-12-02. Its checksum matched `CHECKSUMS` | `3cc5b6bb…a4` |
+| Human GENCODE v50 transcripts (670,670 transcripts, 1.58 GB uncompressed) | `ftp.ebi.ac.uk/pub/databases/gencode/Gencode_human/release_50/gencode.v50.transcripts.fa.gz`. Its MD5 (`4d5bd41b247480e12c0b370490f52ddd`) matched the release's `MD5SUMS` | `5a320f524d73b5793518eb19b118829033713443d0f42af20a67bb31cc06cf56` |
+| *S. cerevisiae* R64-1-1 cDNA (6,612 transcripts), Ensembl | `ftp.ensembl.org/pub/current_fasta/saccharomyces_cerevisiae/cdna/`, downloaded 2026-12-02 and again 2026-12-03 (identical). Its checksum matched `CHECKSUMS` | `3cc5b6bb7ff166cffac5c45317dad7052d06431f43f709ed14b33779702dc6a4` |
 
 The expression levels were drawn in R: log-normal, a third set to zero and 50
 set to NA. They were written with 15 or 17 significant digits, so the parsed
@@ -127,11 +137,57 @@ The RNG and distribution reviewer found nothing. The math reviewer additionally
 ran 560,000 random `dgamma` cases and 3,000 long-double reductions against R
 with no difference.
 
+### 5. macOS x86_64 run (2026-12-03)
+
+Everything above was repeated on macOS with the versions in the second table
+under "Reference versions". Both R and `simreads` use Apple's libm, so this
+compares R and `simreads` on the same platform. It does not show that macOS
+output equals Linux output. The decompressed-output MD5s of every case are
+committed in `tests/validation/golden/macos-x86_64-2026-12-03.tsv` (written by
+`tests/validation/manifest.py`) so that a Linux run can be diffed against
+them.
+
+| Suite | Result |
+|---|---|
+| `cargo test --release` (R references generated on the Mac; includes the x87 hardware cross-check) | 18/18 pass |
+| Edge-case FASTA scans | 54/54 pass |
+| Gzip corpus with empty lines (GNU gzip 1.15, pigz, bgzip) | 240/240 pass; both error in 164, the same count as on Linux |
+| Simulation grid | 72/72 pass |
+| Real data: 4 scans and 10 sims, including GENCODE 10M pairs (R 469.6 s, `simreads` 26.7 s) | 14/14 pass |
+| Extra checks (`run_extras.sh`): thread counts 1–64 and levels 1/6/9/uncompressed against R; read lengths 101, 150, 248 and 249/250 with custom quality references and 250 without errors; seeds 0, ±(2³¹−1), −2³¹ and 2³¹; a 0x80–0xFF quality reference; an all-zero expression table; `scan` to stdout; a 12 MB uncompressed FASTA | 26/26 pass |
+| `bench.sh`, yeast 1M pairs, six thread/level settings | all identical to R |
+
+Found and fixed during this run:
+* **Seed −2147483648.** This is R's integer `NA`, and `set.seed()` refuses it.
+  `simreads` accepted it and produced reads. It is now refused.
+* **The harness could pass without comparing.**
+  * Apple's `zcat FILE.gz` fails, so `cmp <(zcat a) <(zcat b)` compared two
+    empty streams and passed even for different files. The scripts now use
+    `gzip -dc` and check that decompression succeeded.
+  * A missing `simreads` binary or a missing or wrong Rsubread made every
+    "both error" case pass. `preflight.sh` now stops the run (exit 2)
+    instead.
+  * The scripts needed bash ≥ 4 and GNU `time`/`du`. They now run with
+    macOS's bash 3.2 and BSD tools.
+* **CI.** `bgzip` was used before the `tabix` package that provides it was
+  installed.
+
+Observed and not yet resolved: for a gzipped or wrong-length quality
+reference, Rsubread on macOS writes **no** FASTQ files. FIDELITY.md §4 says
+empty FASTQ files are created. Both behaviours count as an error in the
+harness. Recheck on Linux.
+
+The longest quality reference Rsubread can read is 248 bp: `fgets(buf, 250)`
+returns at most 249 bytes, including the newline. Read lengths 249 and 250
+therefore work only with `--no-sequencing-error`. `simreads` behaves the same.
+
 ## Where validation is thin (known gaps)
 
-* **Platform.** Only x86_64 Linux with glibc 2.39 was tested. `simreads`
-  calls glibc's `exp`, `log`, `pow`, `lgamma` etc. as R does, so another libm
-  could change results.
+* **Platform.** Tested on x86_64 Linux with glibc 2.39 and on x86_64 macOS 15
+  with Apple libm, each against R on the same machine. Not tested: arm64,
+  Windows, other glibc versions and musl. `simreads` calls the system's
+  `exp`, `log`, `pow`, `lgamma` etc. as R does, so another libm, `long double`
+  format or compiler could change results. See "Cross-platform gaps" below.
 * **Test sensitivity.** In a mutation check, a deliberate change to one
   long-double division in `rmultinom` was *not* caught by `rmultinom_matches`.
   That operation rarely changes the rounded result, so it is protected only by
@@ -151,6 +207,70 @@ with no difference.
   tested.
 * **Undefined behaviour.** Inputs where Rsubread's behaviour is undefined are
   refused (FIDELITY.md §7). They are not, and cannot be, compared.
+
+## Cross-platform gaps
+
+Found on 2026-12-03 by five independent reviewers, one per area, with three
+reviewers then trying to refute each finding. Of 52 candidates, 31 distinct
+gaps survived. None can be closed on one machine: each needs the differential
+suite run on the platform named. "Reference" means R and Rsubread on that same
+platform. A divergence there is still a bug in `simreads`.
+
+**High: output is expected to differ until handled.**
+
+| Gap | Platforms | Why |
+|---|---|---|
+| FMA contraction | Linux aarch64, macOS arm64, Windows arm64, x86-64-v3 builds of R | GCC (`-ffp-contract=fast`) and clang (`on`) fuse `a*b+c` in R's nmath and in Rsubread. Rust never fuses. Affected: `ebd0` (`dgamma.rs:356`), the `ADD1` macro, `rbinom` setup (`dist.rs:91-114`) and `logcf`. |
+| `long double` format | macOS and Windows arm64 (64-bit), Linux aarch64 (128-bit) | `ld.rs` always emulates x87 80-bit. Affected: `sum`, `mean`, `cumsum`, `rmultinom` and `R_strtod`. |
+| `RAND_MAX` | Windows | Hardcoded to 2³¹−1 (`reads.rs:15`). mingw-w64 defines 0x7fff, which changes every `myrand` draw. |
+| `long` width | Windows (LLP64) | The `myrand` state, `read_pick_i` and `long_random_val` are 64-bit in the port. Check the Rsubread sources for plain `long`. |
+| libm | Windows | Rtools-built R and the Rust binary may resolve `exp`, `log`, `pow` and `lgamma` from different libraries (UCRT or mingw-w64). |
+
+**Medium.**
+* `char` signedness. On Linux aarch64, plain `char` is unsigned. A custom
+  quality reference with bytes ≥ 0x80 would then go through a different
+  error model (`reads.rs:161`).
+* `pow(10, x)` → `__exp10`. LLVM makes this rewrite on Darwin, both in
+  `simreads` and in clang-built Rsubread (see `libm.rs`). A GCC-built
+  Rsubread on macOS is untested.
+* `lgamma` in `stirlerr`, which runs when the fragment shape is in [2, 6.25].
+  It is not correctly rounded in any libm.
+* A static or musl build would use its own libm, not R's.
+* glibc version and ifunc variant. These are never compared across machines.
+* Rosetta. Mixing x86_64 R with an arm64 `simreads`, or the reverse.
+* Windows: text-mode `fopen` in Rsubread (CR stripping, 0x1A). Not
+  converting line endings matters here, and is now enforced by
+  `.gitattributes` and `SHA256SUMS`.
+* `toupper` depends on the locale in Rsubread but is ASCII-only in the port.
+  R's `iswspace` differs between C libraries.
+* The gzip line-merge emulation was checked only against GNU gzip, pigz,
+  bgzip and Linux zlib output.
+* Thread count, compression level, read lengths 101–250, library sizes
+  above 10⁷ and real data are not in CI.
+* The R build used in CI is not the one documented above, and nothing
+  records which R build ran.
+
+**Low.**
+* Subnormal `exp` results.
+* R built with `--disable-long-double`.
+* 32-bit x87 builds of R.
+* The x87 cross-check skips multiply, conversions and comparisons, and is
+  compiled out off x86_64.
+* Windows CRLF in R's `write.table` output.
+* UTF-8 byte-order mark and console encoding on Windows.
+* `simReads` expands `~` in paths; `simreads` does not.
+
+**Proposed CI matrix.** Run the R differential (`run_sim_grid.sh`, the edge and
+gzip-corpus scans, and `cargo test` with references generated on the runner) on:
+* ubuntu-24.04 (x86_64)
+* ubuntu-24.04-arm
+* macos-13 (x86_64)
+* macos-14 (arm64)
+* windows-2022
+
+Each job also diffs its decompressed-output MD5s against the committed
+manifest in `tests/validation/golden/`. Until a platform passes, `simreads`
+should warn when run there.
 
 ## Upstream issues found
 
@@ -181,7 +301,18 @@ python3 tests/validation/make_gz_blank_fastas.py out/gzblank
 tests/validation/diff_scan.sh out/gzb out/gzblank/*.fa.gz
 tests/validation/run_sim_grid.sh out/grid
 tests/validation/run_real.sh out/real gencode.v50.transcripts.fa.gz Saccharomyces_cerevisiae.R64-1-1.cdna.all.fa.gz
+tests/validation/run_extras.sh out/extras Saccharomyces_cerevisiae.R64-1-1.cdna.all.fa.gz
+python3 -I tests/validation/manifest.py out > golden-manifest.tsv
 ```
+
+On macOS, put GNU gzip first in `PATH` (`brew install gzip pigz gnu-time`)
+and run with a UTF-8 locale. All scripts first check, through
+`tests/validation/preflight.sh`, that the binary and the pinned Rsubread are
+present.
+
+For performance work, `tests/validation/golden.sh OUTDIR BASE_REV` compares
+the current build with a baseline revision on a fixed case matrix: decompressed
+R1/R2, stdout, stderr and exit status. It needs no R.
 
 ## Upgrade policy
 

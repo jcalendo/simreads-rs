@@ -16,11 +16,11 @@ jobs:
     runs-on: ubuntu-24.04
     steps:
       - uses: actions/checkout@v4
-      - uses: dtolnay/rust-toolchain@stable
+      - uses: dtolnay/rust-toolchain@1.100.1
         with:
           components: clippy, rustfmt
       - run: cargo fmt --check
-      - run: cargo clippy --release -- -D warnings
+      - run: cargo clippy --release --all-targets -- -D warnings
       - run: cargo test --release --lib --bins
 
   differential:
@@ -28,7 +28,12 @@ jobs:
     runs-on: ubuntu-24.04
     steps:
       - uses: actions/checkout@v4
-      - uses: dtolnay/rust-toolchain@stable
+      - name: System tools (bgzip comes from the tabix package)
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y pigz tabix
+          bgzip --version | head -1; pigz --version
+      - uses: dtolnay/rust-toolchain@1.100.1
       - uses: r-lib/actions/setup-r@v2
         with:
           r-version: ${{ env.R_VERSION }}
@@ -41,13 +46,22 @@ jobs:
       - name: Reference values for the R ports
         run: Rscript tests/validation/ref_rmath.R tests/data/rmath && Rscript tests/validation/ref_frag.R tests/data/rmath
       - run: cargo test --release
-      - name: Synthetic edge cases
+      - name: Committed fixtures and embedded quality references are byte-exact
         run: |
-          python3 tests/validation/make_edge_fastas.py tests/data/edge
+          (cd tests/data/edge && sha256sum -c --quiet SHA256SUMS)
+          (cd assets/qualf && sha256sum -c --quiet SHA256SUMS)
+          q=$(Rscript -e 'cat(system.file("qualf", package = "Rsubread"))')
+          for f in assets/qualf/*.txt; do cmp "$f" "$q/$(basename "$f")"; done
+      - name: Edge-case generator reproduces the committed fixtures
+        run: |
+          python3 tests/validation/make_edge_fastas.py "$RUNNER_TEMP/edge"
+          for f in tests/data/edge/*.fa; do cmp "$f" "$RUNNER_TEMP/edge/$(basename "$f")"; done
+          for f in tests/data/edge/*.fa.gz; do cmp <(gzip -dc "$f") <(gzip -dc "$RUNNER_TEMP/edge/$(basename "$f")"); done
+      - name: Synthetic edge cases (committed fixtures)
+        run: |
           tests/validation/diff_scan.sh "$RUNNER_TEMP/scan" tests/data/edge/*.fa*
           tests/validation/run_sim_grid.sh "$RUNNER_TEMP/grid"
       - name: Gzipped FASTA with empty lines (Rsubread's seekgz_gets line merge)
         run: |
-          sudo apt-get install -y pigz tabix
           python3 tests/validation/make_gz_blank_fastas.py "$RUNNER_TEMP/gzblank"
           tests/validation/diff_scan.sh "$RUNNER_TEMP/gzb" "$RUNNER_TEMP"/gzblank/*.fa.gz

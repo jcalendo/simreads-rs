@@ -35,6 +35,22 @@ the pinned Rsubread version.
   - Fractional `--fragment-length-min/max` and `--strand-specific 1.0` are
     accepted, as R accepts them.
 
+### Fixed
+
+- `--seed -2147483648` is refused. It is R's integer `NA`, and `set.seed()`
+  refuses it; `simreads` used to accept it.
+
+### Validation notes (2026-12-03)
+
+- Validated on macOS 15 x86_64 against R 4.6.2 and Rsubread 2.28.0 on the
+  same machine. All suites pass (docs/VALIDATION.md §5).
+- The differential scripts could report a pass without comparing anything on
+  macOS (Apple `zcat`) or when Rsubread or the binary was missing. Fixed, with
+  a preflight check.
+- Added `golden.sh` (old-vs-new build equivalence), `run_extras.sh`,
+  `manifest.py`, a committed golden manifest, `.gitattributes`, and
+  `SHA256SUMS` for the fixtures and embedded quality references.
+
 ### Not supported
 
 - `legacy = TRUE` (an explicit error).
