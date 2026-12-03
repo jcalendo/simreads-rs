@@ -1,0 +1,193 @@
+//! simreads: a byte-exact Rust reimplementation of Rsubread's simReads() and scanFasta().
+//! Original work by Wei Shi, Yang Liao and Gordon K. Smyth (Rsubread, GPL >= 3). See CREDITS.md.
+
+use simreads::{fasta, sim};
+
+use anyhow::Result;
+use clap::{Parser, Subcommand};
+use std::io::Write;
+use std::path::PathBuf;
+
+const CITATION: &str = "simreads reimplements Rsubread's simReads()/scanFasta(). Please cite the original:\n  \
+Liao Y, Smyth GK and Shi W (2019). The R package Rsubread is easier, faster, cheaper and better for\n  \
+alignment and quantification of RNA sequencing reads. Nucleic Acids Research 47(8), e47. doi:10.1093/nar/gkz114\n\
+Validated against Rsubread 2.28.0 / R 4.6.2 (x86_64 Linux). See CREDITS.md and docs/VALIDATION.md.";
+
+#[derive(Parser)]
+#[command(name = "simreads", version, about = "Byte-exact Rust reimplementation of Rsubread::simReads() and scanFasta()", after_help = CITATION)]
+struct Cli {
+    #[command(subcommand)]
+    cmd: Cmd,
+}
+
+#[derive(Subcommand)]
+enum Cmd {
+    /// Summarise a (gzipped) transcript FASTA, like Rsubread::scanFasta().
+    /// Writes the summary table (TranscriptID, Length, MD5, Unique, Occurrence, Duplicated) as TSV.
+    Scan {
+        /// Transcript FASTA file (plain or gzipped).
+        transcript_file: PathBuf,
+        /// Truncate transcript names at the first '|' or space (simplify.transcript.names).
+        #[arg(long)]
+        simplify_transcript_names: bool,
+        /// Suppress the warning about duplicate sequences.
+        #[arg(long)]
+        quiet: bool,
+        /// Output file (default: standard output).
+        #[arg(short, long)]
+        output: Option<PathBuf>,
+    },
+    /// Simulate RNA-seq reads, like `set.seed(SEED); Rsubread::simReads(...)`.
+    /// Output: <PREFIX>_R1.fastq.gz (and <PREFIX>_R2.fastq.gz); the per-transcript
+    /// table (TranscriptID, Length, NReads) is written to standard output.
+    Sim(SimArgs),
+    /// Print how to cite the original work.
+    Cite,
+}
+
+#[derive(clap::Args)]
+struct SimArgs {
+    /// Transcript FASTA file (plain or gzipped) [transcript.file]
+    #[arg(long)]
+    transcript_file: PathBuf,
+    /// TSV of `TranscriptID<TAB>level` covering every transcript (NA = 0) [expression.levels]
+    #[arg(long)]
+    expression_levels: PathBuf,
+    /// Output prefix [output.prefix]
+    #[arg(long)]
+    output_prefix: PathBuf,
+    /// R's `set.seed()` value; reads equal `set.seed(SEED); simReads(...)` in R
+    #[arg(long, allow_hyphen_values = true)]
+    seed: i32,
+    /// Number of reads/fragments [library.size]
+    #[arg(long, default_value_t = 1e5)]
+    library_size: f64,
+    /// Read length [read.length]
+    #[arg(long, default_value_t = 75.0)]
+    read_length: f64,
+    /// Put transcript name and position(s) in read names [truth.in.read.names]
+    #[arg(long)]
+    truth_in_read_names: bool,
+    /// Do not simulate sequencing errors [simulate.sequencing.error = FALSE]
+    #[arg(long)]
+    no_sequencing_error: bool,
+    /// Reference quality strings, one per line, of length read.length [quality.reference]
+    #[arg(long)]
+    quality_reference: Option<PathBuf>,
+    /// Generate paired-end reads [paired.end]
+    #[arg(long)]
+    paired_end: bool,
+    /// [fragment.length.min]
+    #[arg(long, default_value = "75", allow_hyphen_values = true)]
+    fragment_length_min: f64,
+    /// [fragment.length.max]
+    #[arg(long, default_value = "500", allow_hyphen_values = true)]
+    fragment_length_max: f64,
+    /// [fragment.length.mean]
+    #[arg(long, default_value_t = 180.0, allow_hyphen_values = true)]
+    fragment_length_mean: f64,
+    /// [fragment.length.sd]
+    #[arg(long, default_value_t = 40.0, allow_hyphen_values = true)]
+    fragment_length_sd: f64,
+    /// Truncate transcript names at the first '|' or space [simplify.transcript.names]
+    #[arg(long)]
+    simplify_transcript_names: bool,
+    /// 0 = unstranded, 1 = R1 from 5' end (forward), 2 = R1 from 3' end (reverse) [strandSpecific]
+    #[arg(long, default_value = "0", allow_hyphen_values = true)]
+    strand_specific: f64,
+    /// Not supported: Rsubread's legacy fragment model. Fails with an error.
+    #[arg(long, hide = true)]
+    legacy: bool,
+    /// Worker threads for compression
+    #[arg(long, default_value_t = 6)]
+    threads: usize,
+    /// Write uncompressed <PREFIX>_R1.fastq instead of .fastq.gz
+    #[arg(long)]
+    no_compress: bool,
+    /// gzip compression level (1 = fastest .. 9 = smallest). Rsubread uses zlib's default, 6.
+    /// The decompressed FASTQ is identical at every level.
+    #[arg(long, default_value_t = 6, value_parser = clap::value_parser!(u32).range(1..=9))]
+    compression_level: u32,
+}
+
+fn main() {
+    if let Err(e) = run() {
+        eprintln!("{e:#}");
+        std::process::exit(1);
+    }
+}
+
+fn run() -> Result<()> {
+    let cli = Cli::parse();
+    match cli.cmd {
+        Cmd::Scan {
+            transcript_file,
+            simplify_transcript_names,
+            quiet,
+            output,
+        } => {
+            let rows = fasta::scan_fasta(&transcript_file, simplify_transcript_names)?;
+            let mut buf = Vec::new();
+            let total_rep = fasta::write_summary(&rows, &mut buf)?;
+            match output {
+                Some(p) => std::fs::write(&p, &buf)?,
+                None => std::io::stdout().lock().write_all(&buf)?,
+            }
+            if total_rep > 0 && !quiet {
+                eprintln!(
+                    "Warning: {total_rep} duplicate sequences were found in the input. Please check the summary table."
+                );
+            }
+        }
+        Cmd::Sim(a) => run_sim(a)?,
+        Cmd::Cite => println!("{CITATION}"),
+    }
+    Ok(())
+}
+
+fn run_sim(a: SimArgs) -> Result<()> {
+    if a.legacy {
+        anyhow::bail!(
+            "legacy = TRUE (the pre-2026 fragment model) is not implemented by simreads. Use Rsubread::simReads(legacy = TRUE)."
+        );
+    }
+    let cfg = sim::SimConfig {
+        transcript_file: a.transcript_file,
+        expression_file: a.expression_levels,
+        output_prefix: a.output_prefix,
+        library_size: a.library_size,
+        read_length: a.read_length,
+        truth_in_read_names: a.truth_in_read_names,
+        simulate_sequencing_error: !a.no_sequencing_error,
+        quality_reference: a.quality_reference,
+        paired_end: a.paired_end,
+        fragment_length_min: a.fragment_length_min,
+        fragment_length_max: a.fragment_length_max,
+        fragment_length_mean: a.fragment_length_mean,
+        fragment_length_sd: a.fragment_length_sd,
+        simplify_transcript_names: a.simplify_transcript_names,
+        strand_specific: a.strand_specific,
+        seed: a.seed,
+        threads: a.threads.max(1),
+        compress: !a.no_compress,
+    };
+    let prepared = sim::prepare(&cfg)?;
+    let mut out = simreads::output::FastqOutput::create(
+        &cfg.output_prefix,
+        cfg.paired_end,
+        cfg.compress,
+        cfg.threads,
+        a.compression_level,
+    )?;
+    let res = prepared.write(|r1, r2| out.push(r1, r2))?;
+    out.finish()?;
+    let stdout = std::io::stdout();
+    let mut w = std::io::BufWriter::new(stdout.lock());
+    w.write_all(b"TranscriptID\tLength\tNReads\n")?;
+    for ((n, l), c) in res.names.iter().zip(&res.lengths).zip(&res.n_reads) {
+        w.write_all(n)?;
+        writeln!(w, "\t{l}\t{c}")?;
+    }
+    w.flush()?;
+    Ok(())
+}

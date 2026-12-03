@@ -1,0 +1,192 @@
+# Fidelity specification
+
+This document is the behavioural contract `simreads` implements. It was
+derived by reading the reference sources: Rsubread 2.28.0 (`ee4f9a7`) and
+R 4.6.2. Every item gives the source location it comes from. Each item is
+covered by a differential test against the reference (see
+[VALIDATION.md](VALIDATION.md)).
+
+**Equivalence target:** for the same inputs and the same seed `S`, the
+**decompressed** FASTQ files written by `simreads sim --seed S ...` are
+byte-identical to those written by `set.seed(S); Rsubread::simReads(...)` in
+R 4.6.2 on x86_64 Linux, using the default RNG kinds (`Mersenne-Twister`,
+`Inversion`, `Rejection`). The gzip container bytes are not compared, because
+they depend on the zlib build and compression level.
+
+## 1. The random-number stream
+
+Rsubread's output is a deterministic function of R's RNG state. The draws are
+consumed in this order:
+
+| # | Consumer | Draws | Source |
+|---|---|---|---|
+| 1 | `scanFasta()` inside `simReads()` calls `gen_rnaseq_reads_main`, which calls `myrand_srand(0)` | 4 × `unif_rand()` (the result is discarded) | src/gen_rand_reads.c:972-980, src/core.c:837-863 |
+| 2 | `rmultinom(1, library.size, prob)` | `rbinom` (BTPE / inversion) per transcript, in order, stopping when no fragments are left | R nmath/rmultinom.c, nmath/rbinom.c |
+| 3 | `sample.int(frag.len.n, library.size, TRUE, prob)` | Walker alias (`nc > 200`) using `R_unif_index` (rejection sampling on `rbits`) + `unif_rand`, else inversion on the reverse-sorted probabilities | R main/random.c:312-400, 462-500 |
+| 4 | Short-transcript redraws: for `j` in `1:WhichFragMax` with `n > 0` matching transcripts, `sample.int(j, n, TRUE, frag.len.p[1:j])` | as in #3 | R/simReads.R:114-125 |
+| 5 | `runif(library.size)` | `unif_rand()` each (rejecting values outside (0,1), which cannot happen with Mersenne-Twister) | R nmath/runif.c |
+| 6 | `simRead_at_main` calls `myrand_srand(0)` | 4 × `unif_rand()` → 64-bit seed; then 9 discarded `myrand_rand()` | src/RsimReads.c:320, src/core.c |
+| 7 | Read-order start index | 4 × `myrand_rand() & 0xffff` | src/RsimReads.c:321-324 |
+| 8 | Per read: strand (if `strandSpecific == 0`), then R1, then R2 if paired | `myrand_rand() % 2`; per mate: `long_random_val()` (8 calls) to pick a quality string, then one call per non-`N` base plus one more when a substitution happens | src/RsimReads.c:331-347, 50-108; src/hashtable.c:26-37,117 |
+
+## 2. Floating-point details that must be reproduced
+
+* R accumulates in `long double` (x87 80-bit, 64-bit mantissa on x86_64) in
+  `sum()`, `mean()` (two-pass), `cumsum()` and inside `rmultinom()`
+  (`p_tot`, `prob[k] / p_tot` rounded to double, `p_tot -= prob[k]`).
+  `simreads` emulates this exactly with `rustc_apfloat::ieee::X87DoubleExtended`.
+* `FixupProb` (both `sample` and `rmultinom`) sums the positive entries in
+  `double`, then divides.
+* `dgamma(log = TRUE)` follows R 4.6.2: `dpois_raw` uses `ebd0` (with the
+  `bd0_scale` table), `stirlerr` and `log1pmx`. `exp`, `log`, `log1p`, `pow`,
+  `lgamma`, `log2` and `sqrt` all come from the same glibc libm that R uses.
+* `(mean / sd)^2` is computed as `x * x` (`R_POW` special case).
+* `R_pow_di` (repeated squaring) is used for `q^n` in `rbinom`.
+* Start position: `1L + as.integer(runif * (TraLen - FragLen) + 0.5)`. This
+  rounding gives the two extreme positions half weight. It is reproduced as is.
+* Sequencing error: `float randv = r * 1. / RAND_MAX;`,
+  `float errorp = pow(10, 3.3 - q * .1);`, substitute when
+  `randv < errorp * 1.3333333333` (a double comparison). `N` bases are skipped.
+  The new base is `"ACGT"[myrand_rand() % 4]`. The quality byte is read as a
+  signed `char`.
+
+## 3. Input parsing (FASTA, both `scanFasta` and the simulator)
+
+* Plain or gzip input is detected from the first two bytes (`1f 8b`).
+* Lines are read with `fgets`/`seekgz_gets` into a 999-byte window. Any line
+  whose length *including* the `\n` is ≥ 999 bytes, or which does not end in
+  `\n` (including the last line of the file), is a fatal error: "The line
+  width of the fasta file excessed 1000 bytes."
+* `>` starts a header. The name is the rest of the line minus the `\n`; a `\r`
+  is kept. With `simplify`, the name is cut at the first `|` or space.
+* Sequence lines are uppercased with `toupper` (ASCII only) and concatenated
+  without the `\n`; a `\r` is kept and counts towards the length.
+* The MD5 (uppercase hex) is computed over the uppercased sequence bytes.
+* Errors: a duplicate name, a transcript with an empty sequence, data before
+  the first header.
+
+### 3.1 Gzipped FASTA and the empty-line merge
+
+Gzip input goes through Rsubread's own reader (`seekgz_*`, src/seek-zlib.c),
+not through zlib's `gzgets`. `simreads` reproduces it step by step:
+
+* Rsubread parses the gzip header itself (`seekgz_skip_gzfile_header`) and
+  inflates raw deflate data with `inflate(..., Z_BLOCK)`.
+* The decompressed text is cut into segments. A segment ends at the first
+  deflate block end, or gzip member end, after which it holds at least 10,000
+  bytes (`seekgz_load_1_block`). Deflate block boundaries are a property of
+  the compressed bytes, so segmentation does not depend on the zlib build.
+* `seekgz_gets` finds the end of the current line by a binary search over the
+  segment's `\n` positions. **Upstream bug:** if the current line is empty
+  (the read position is a `\n`) and the search probes exactly that position,
+  it jumps to the top of its search window. The call then returns, as one
+  "line", everything up to that `\n`, including other lines and headers.
+  Usually the result is longer than 999 bytes and Rsubread stops with the
+  line-width error. Otherwise the merged text becomes part of the sequence,
+  `\n` bytes included. Example: `>a/ACGT×4/(empty)/ACGT/>b/GGGG/TTTT/CCCC`
+  compressed with `gzip` gives one 39-byte transcript `a` in Rsubread, not two
+  transcripts. Plain (uncompressed) files are read with `fgets` and are not
+  affected.
+* `simreads` reproduces this exactly (src/cio.rs, `SeekGz`). It was checked
+  against Rsubread on 120 generated files (`tests/validation/make_gz_blank_fastas.py`)
+  covering gzip -1/-6/-9, pigz, bgzip, multi-member files and extra block
+  boundaries (`Z_FULL_FLUSH`). In 30 of the 38 files that Rsubread accepts
+  (without name simplification), the merge changes the result.
+* Data after a gzip member that is not another gzip member (trailing garbage),
+  and a truncated header or trailer, are refused. Rsubread then either drops
+  the last segment silently or reads freed memory.
+
+## 4. Quality reference file
+
+* Read with `autozip_gets(fp, buf, 250)`: `fgets` returns at most 249
+  bytes per call. A plain file's first call can return 2 extra bytes
+  (`first_chars` quirk).
+* Each chunk must have length `read.length + 1`, or `read.length` without a
+  trailing `\n`. Otherwise: "all your quality strings must be N-byte long."
+* A gzipped quality file cannot be used: `autozip_open` returns 1 for gzip
+  input and `load_rand_quality_strings` treats every non-zero return as a
+  failure to open (src/RsimReads.c). `simreads` reports this as an error.
+* In Rsubread, both quality-file errors only print a message from C and
+  return. `simReads()` does not raise an R error, and the FASTQ files are
+  created but contain no reads. `simreads` exits with status 1 instead and
+  prints the same message. This is the one place where `simreads` turns
+  silent empty output into a failure.
+* The embedded references for 75 and 100 bp are byte-identical copies of
+  Rsubread's `inst/qualf` files (MD5s in CREDITS.md).
+* If the file holds zero strings, the quality is all `H` and no errors are
+  simulated.
+
+## 5. Expression levels
+
+* Rsubread takes a numeric vector in R. `simreads` takes a TSV of
+  `transcript_id<TAB>value` (an optional header is allowed) and matches rows by
+  ID. An empty field, `NA` or `NaN` becomes 0, as `simReads()` does with
+  `expression.levels[is.na(expression.levels)] <- 0`.
+* Values are parsed with a port of R's `R_strtod5` (src/main/util.c in
+  R 4.6.2), which is what `read.delim(colClasses = "numeric")` uses.
+  That parser accumulates digits in `long double` and is not correctly
+  rounded. About 1 in 7,000 random decimal strings gives a different double
+  than a correctly rounded parser, and a one-ulp difference in one expression
+  value can change every read after it. The reference comparison therefore
+  reads the same TSV in R with `read.delim`.
+* Field parsing follows `scan()` (src/main/scan.c `fillBuffer`/`extractItem`):
+  every space in a numeric field is dropped wherever it is (`"1 000"` is
+  1000, `" N A "` is NA). An empty field, `NA` or `NaN` is NA. Anything else
+  must parse with `R_strtod(NA = FALSE)`, followed only by white space
+  (`"NAN"` and `"nan"` are NaN, which `simReads()` also sets to 0). A UTF-8
+  byte-order mark at the start of the file is removed, as R does in a UTF-8
+  locale. CRLF line ends are accepted. The field parser is tested against
+  `read.delim` on 30,015 generated fields.
+* An ID that is not in the FASTA, a duplicated ID, or a FASTA transcript with
+  no row is an error.
+
+## 5a. Other arguments
+
+* `library.size` and `read.length` are rounded with `as.integer(x + 0.5)`.
+* `fragment.length.min`/`max` may be fractional: R checks them as given
+  (`min < read.length`, `min > max`), and `.simFragments()` then truncates them
+  with `as.integer()`. Values that are NA after `as.integer()` (non-finite or
+  outside the int range) are refused.
+* `strandSpecific` is accepted if it equals 0, 1 or 2 (`%in% c(0,1,2)`), so
+  `1.0` and `-0` are valid.
+
+## 6. Output
+
+* `<prefix>_R1.fastq.gz`, plus `<prefix>_R2.fastq.gz` for paired-end.
+* Reads are written in the order `read_pick_i = (start + i × 24537224085139) mod N`
+  over the fragment table, which is sorted by transcript.
+* Names: `@R%09llu` (the output index, starting at 0). With
+  `truth.in.read.names`: `@R%09llu:<transcript>:<pos>` for single-end and
+  `@R%09llu:<transcript>:<R1pos>:<R2pos>` for paired-end (1-based positions).
+* Strand: `strandSpecific = 1` puts R1 at the 5' end, forward. `2` puts R1 at
+  the 3' end, reverse-complemented. `0` picks at random per fragment. The
+  reverse complement maps A↔T, C↔G, U→A and every other byte to `N`.
+* Without a quality reference, every quality is `H` × read length.
+
+## 7. Known upstream behaviours that are *not* emulated (fail loudly instead)
+
+These are cases where Rsubread's behaviour is undefined, crashes, or depends on
+R's coercion of the `.faSummary` table. `simreads` refuses them with an error
+and does not guess:
+
+* A transcript name that R's `read.delim` (with `sep="\t"`, `quote="\""`)
+  would mangle or coerce. This covers any name containing `"`, a tab or `\r`
+  (for example from CRLF files), a name equal to `NA`, and any set of names
+  that `type.convert()` turns into a logical, integer, double or complex
+  column. Rsubread then passes mangled or non-character names to C, which is
+  undefined behaviour (R aborts in testing). Which name sets are converted is
+  decided by a literal port of `type.convert()` (src/rmath/typecvt.rs). The
+  rules are subtle and depend on order: `{TRUE, 1}` and `{true, false}` stay
+  text, while `{T, F}`, `{0x1p3, 1}` and `{" ", 1}` do not. The port is tested
+  against R on 20,000 generated name sets. Example: the Ensembl yeast cDNA
+  FASTA has a header containing `"`, so it is refused unless
+  `--simplify-transcript-names` is used. Rsubread crashes on it.
+* An empty transcript name (`>` alone): the simulator's error path continues
+  with a half-loaded transcript table.
+* NUL bytes in the FASTA or in the quality reference. In one contrived case, a
+  quality file with `read.length = 1` and a NUL right after the first `\n`,
+  Rsubread's behaviour is well defined, but `simreads` still refuses it.
+* A quality reference whose last line has no trailing `\n` but exactly
+  `read.length` bytes: upstream stores it without a NUL terminator, so it
+  prints heap garbage.
+* `legacy = TRUE`, which `simreads` deliberately does not implement.

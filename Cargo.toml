@@ -1,0 +1,16 @@
+[package]
+name = "simreads"
+version = "0.1.0"
+edition = "2024"
+rust-version = "1.88"
+license = "GPL-3.0-or-later"
+description = "Byte-exact Rust reimplementation of Rsubread::simReads() and scanFasta()"
+
+[dependencies]
+anyhow = "1.0.105"
+clap = { version = "4.6.10", features = ["derive"] }
+flate2 = { version = "1.1.11", default-features = false, features = ["zlib-rs"] }
+libz-rs-sys = "0.6.9"
+md-5 = "0.11.0"
+memchr = "2.8.3"
+rustc_apfloat = "0.2.3"

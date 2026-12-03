@@ -1,0 +1,563 @@
+//! Exact emulation of Rsubread's `autozip_gets()` line reader
+//! (Rsubread src/seek-zlib.c:555-630 at ee4f9a7).
+//!
+//! Rsubread reads both FASTA and quality files through `autozip_gets(fp, buf, n)`.
+//! Its chunking semantics determine which inputs are accepted, so they are
+//! reproduced exactly:
+//!
+//! * gzip is detected from the first two bytes (`1f 8b`).
+//! * **plain files**: the two sniffed bytes are kept and prepended to the first
+//!   call's result. Each call then behaves like `fgets(buf + base0, n, fp)`: it
+//!   reads at most `n - 1` bytes, stops after `\n`, and returns `strlen(buf)`.
+//!   If the file has fewer than two bytes, the sniffed bytes are lost (as in
+//!   upstream).
+//! * **gzip files** (`seekgz_gets`, src/seek-zlib.c:431-498): see [`SeekGz`]. A
+//!   call normally consumes one whole line, including its `\n`, and returns at
+//!   most `n` bytes of it. Because of an upstream bug, an empty line can make a
+//!   call consume several lines at once. That depends on where the deflate
+//!   blocks fall, so the decompression itself is emulated block by block.
+//!
+//! A return value of 0 means end of input.
+
+use anyhow::{Context, Result, bail};
+use libz_rs_sys as z;
+use std::fs::File;
+use std::io::{BufRead, BufReader, Read};
+use std::path::Path;
+
+enum Kind {
+    Plain {
+        rd: Box<dyn BufRead + Send>,
+        first_chars: Option<[u8; 2]>,
+        eof: bool,
+    },
+    Gz(Box<SeekGz>),
+}
+
+pub struct AutozipReader {
+    kind: Kind,
+}
+
+impl AutozipReader {
+    pub fn open(path: &Path) -> Result<Self> {
+        let mut f = File::open(path).with_context(|| format!("cannot open '{}'", path.display()))?;
+        let mut head = [0u8; 2];
+        let mut got = 0;
+        while got < 2 {
+            let n = f.read(&mut head[got..])?;
+            if n == 0 {
+                break;
+            }
+            got += n;
+        }
+        if got == 2 && head == [0x1f, 0x8b] {
+            // Re-open so the reader sees the whole stream.
+            let f = File::open(path)?;
+            let gz = SeekGz::open(Box::new(f)).with_context(|| format!("reading gzip file '{}'", path.display()))?;
+            return Ok(Self {
+                kind: Kind::Gz(Box::new(gz)),
+            });
+        }
+        let first_chars = if got == 2 { Some(head) } else { None };
+        Ok(Self {
+            kind: Kind::Plain {
+                rd: Box::new(BufReader::with_capacity(1 << 20, f)),
+                first_chars,
+                eof: false,
+            },
+        })
+    }
+
+    /// Whether the input was detected as gzip (Rsubread's `autozip_open` returns 1 then).
+    pub fn is_gzip(&self) -> bool {
+        matches!(self.kind, Kind::Gz(_))
+    }
+
+    /// Reads an in-memory plain-text file (used for the embedded quality references)
+    /// with the same semantics as a plain file on disk.
+    pub fn from_static(bytes: &'static [u8]) -> Self {
+        assert!(
+            !(bytes.len() >= 2 && bytes[0] == 0x1f && bytes[1] == 0x8b),
+            "embedded data must be plain text"
+        );
+        let (first_chars, rest) = if bytes.len() >= 2 {
+            (Some([bytes[0], bytes[1]]), &bytes[2..])
+        } else {
+            (None, &bytes[bytes.len()..])
+        };
+        Self {
+            kind: Kind::Plain {
+                rd: Box::new(rest),
+                first_chars,
+                eof: false,
+            },
+        }
+    }
+
+    /// Emulates `autozip_gets(fp, buf, buf_size)`. Clears `out`, fills it with the
+    /// bytes the C buffer would hold, and returns the C return value. That value
+    /// equals `out.len()` except in the NUL case, which callers reject.
+    pub fn gets(&mut self, buf_size: usize, out: &mut Vec<u8>) -> Result<usize> {
+        out.clear();
+        match &mut self.kind {
+            Kind::Plain { rd, first_chars, eof } => {
+                let mut base0 = 0usize;
+                if let Some(fc) = first_chars.take() {
+                    out.extend_from_slice(&fc);
+                    base0 = 2;
+                }
+                // fgets(buf + base0, buf_size, fp): read at most buf_size-1 bytes.
+                let limit = buf_size.saturating_sub(1);
+                let mut read_any = false;
+                if !*eof {
+                    read_any = fgets_into(rd, limit, out, eof)?;
+                }
+                if !read_any && base0 == 0 {
+                    return Ok(0);
+                }
+                Ok(c_strlen(out))
+            }
+            Kind::Gz(gz) => gz.gets(buf_size, out),
+        }
+    }
+}
+
+/// `SEEKGZ_BINBUFF_SIZE`: compressed input is read in up to 1 MiB at a time.
+const BINBUFF_SIZE: usize = 1 << 20;
+/// `MINIMUM_GZIP_BLOCK_SIZE`: deflate blocks are merged until a segment has at least this many bytes.
+const MIN_SEGMENT: usize = 10000;
+
+/// Emulation of Rsubread's `seekable_zfile_t` reader (src/seek-zlib.c, Rsubread 2.28.0).
+///
+/// Rsubread decompresses with `inflate(Z_BLOCK)` and keeps the text in segments.
+/// A segment ends at the first deflate block end, or gzip member end, after
+/// which it holds at least 10,000 bytes (`seekgz_load_1_block`). For each
+/// segment it records the positions of its `\n` bytes. `seekgz_gets` then finds
+/// the end of the current line by a binary search over those positions.
+///
+/// The search has a bug. When the read position is itself a `\n` (the current
+/// line is empty) and the search probes exactly that position, it jumps to the
+/// upper bound of the search, and the call consumes every line up to there as
+/// one chunk. The result depends only on the bytes of the compressed file,
+/// because deflate block boundaries are a property of the stream. The bug is
+/// reproduced here exactly.
+pub struct SeekGz {
+    segs: std::sync::mpsc::Receiver<Result<Segment>>,
+    seg: Vec<u8>,
+    seg_lbs: Vec<u32>,
+    seg_ptr: usize,
+    has_seg: bool,
+    done: bool,
+}
+
+/// One decompressed segment and the positions of its `\n` bytes.
+type Segment = (Vec<u8>, Vec<u32>);
+
+/// The decompressing side of [`SeekGz`]. It runs in its own thread, so
+/// decompression overlaps with parsing; the segments it produces do not depend
+/// on timing.
+struct Inflater {
+    src: Box<dyn Read + Send>,
+    inbuf: Vec<u8>,
+    in_pos: usize,
+    in_len: usize,
+    /// `feof(gz_fp)`
+    feof: bool,
+    strm: Box<z::z_stream>,
+}
+
+// The z_stream holds raw pointers into buffers it is only used with from `&mut self`
+// methods, and the whole Inflater moves to its thread once.
+unsafe impl Send for Inflater {}
+
+impl Drop for Inflater {
+    fn drop(&mut self) {
+        unsafe {
+            z::inflateEnd(&mut *self.strm);
+        }
+    }
+}
+
+impl SeekGz {
+    fn open(src: Box<dyn Read + Send>) -> Result<Self> {
+        let mut inf = Inflater::open(src)?;
+        let (tx, rx) = std::sync::mpsc::sync_channel::<Result<Segment>>(8);
+        std::thread::spawn(move || {
+            loop {
+                let r = inf.load_segment();
+                let end = !matches!(r, Ok(Some(_)));
+                let msg = match r {
+                    Ok(Some(seg)) => Ok(seg),
+                    Ok(None) => break,
+                    Err(e) => Err(e),
+                };
+                if tx.send(msg).is_err() || end {
+                    break;
+                }
+            }
+        });
+        Ok(SeekGz {
+            segs: rx,
+            seg: Vec::new(),
+            seg_lbs: Vec::new(),
+            seg_ptr: 0,
+            has_seg: false,
+            done: false,
+        })
+    }
+
+    /// Takes the next segment from the inflater thread. Returns false at end of data.
+    fn load_segment(&mut self) -> Result<bool> {
+        self.has_seg = false;
+        if self.done {
+            return Ok(false);
+        }
+        match self.segs.recv() {
+            Ok(Ok((seg, lbs))) => {
+                self.seg = seg;
+                self.seg_lbs = lbs;
+                self.seg_ptr = 0;
+                self.has_seg = true;
+                Ok(true)
+            }
+            Ok(Err(e)) => {
+                self.done = true;
+                Err(e)
+            }
+            Err(_) => {
+                self.done = true;
+                Ok(false)
+            }
+        }
+    }
+}
+
+impl Inflater {
+    fn open(src: Box<dyn Read + Send>) -> Result<Self> {
+        let mut g = Inflater {
+            src,
+            inbuf: vec![0u8; BINBUFF_SIZE],
+            in_pos: 0,
+            in_len: 0,
+            feof: false,
+            strm: Box::new(z::z_stream::default()),
+        };
+        if !g.skip_gzfile_header(0)? {
+            bail!("not a gzip file");
+        }
+        let ver = z::zlibVersion();
+        let ret = unsafe { z::inflateInit2_(&mut *g.strm, -15, ver, std::mem::size_of::<z::z_stream>() as i32) };
+        if ret != z::Z_OK {
+            bail!("inflateInit2 failed ({ret})");
+        }
+        Ok(g)
+    }
+
+    /// `seekgz_try_read_some_zipped_data`: refill when less than half the buffer is unread.
+    /// Returns whether end of file had already been reached (`*is_eof = 1`).
+    fn try_read_some(&mut self) -> Result<bool> {
+        if self.feof {
+            return Ok(true);
+        }
+        if self.in_len < BINBUFF_SIZE / 2 {
+            self.inbuf.copy_within(self.in_pos..self.in_pos + self.in_len, 0);
+            self.in_pos = 0;
+            // fread(): read until the buffer is full or end of file.
+            while self.in_len < BINBUFF_SIZE {
+                let n = self.src.read(&mut self.inbuf[self.in_len..])?;
+                if n == 0 {
+                    self.feof = true;
+                    break;
+                }
+                self.in_len += n;
+            }
+        }
+        Ok(false)
+    }
+
+    /// `seekgz_get_next_zipped_char`: the next compressed byte, or None at end of input.
+    fn next_zipped_char(&mut self) -> Result<Option<u8>> {
+        self.try_read_some()?;
+        if self.in_len > 0 {
+            let c = self.inbuf[self.in_pos];
+            self.in_pos += 1;
+            self.in_len -= 1;
+            Ok(Some(c))
+        } else {
+            Ok(None)
+        }
+    }
+
+    fn need_char(&mut self) -> Result<u8> {
+        self.next_zipped_char()?
+            .ok_or_else(|| anyhow::anyhow!("truncated gzip header (not supported: Rsubread's behaviour is undefined)"))
+    }
+
+    /// `seekgz_skip_gzfile_header(fp, tail_size)`. Returns false at a clean end of input.
+    /// Anything other than end of input or a gzip header after a member is refused:
+    /// Rsubread would hit an inflate error and drop data, or read freed memory.
+    fn skip_gzfile_header(&mut self, tail_size: usize) -> Result<bool> {
+        for _ in 0..tail_size {
+            if self.next_zipped_char()?.is_none() {
+                bail!("truncated gzip member trailer (not supported: Rsubread's behaviour is undefined)");
+            }
+        }
+        let id1 = match self.next_zipped_char()? {
+            None => return Ok(false),
+            Some(c) => c,
+        };
+        let id2 = self.next_zipped_char()?;
+        if id1 != 31 || id2 != Some(139) {
+            bail!(
+                "data after the end of a gzip member is not a gzip header \
+                 (not supported: Rsubread silently loses data or reads freed memory for such files)"
+            );
+        }
+        self.need_char()?; // CM
+        let flg = self.need_char()?;
+        for _ in 0..6 {
+            self.need_char()?; // MTIME, XFL, OS
+        }
+        if flg & (1 << 2) != 0 {
+            let mut xlen = self.need_char()? as u16;
+            xlen = xlen.wrapping_add(self.need_char()? as u16 * 256);
+            for _ in 0..xlen {
+                self.need_char()?;
+            }
+        }
+        for bit in 3..=4 {
+            if flg & (1 << bit) != 0 {
+                while self.need_char()? != 0 {}
+            }
+        }
+        if flg & (1 << 1) != 0 {
+            self.need_char()?;
+            self.need_char()?;
+        }
+        Ok(true)
+    }
+
+    /// `seekgz_load_1_block`: decompresses the next segment. Returns None at end of data.
+    fn load_segment(&mut self) -> Result<Option<Segment>> {
+        let mut seg: Vec<u8> = Vec::with_capacity(1 << 18);
+        if self.in_len < 1 && self.feof {
+            return Ok(None);
+        }
+        let mut is_eof = false;
+        loop {
+            loop {
+                if self.try_read_some()? {
+                    is_eof = true;
+                }
+                if self.in_len < 1 && is_eof {
+                    break;
+                }
+                if self.in_len < 1 {
+                    continue;
+                }
+                if seg.capacity() - seg.len() < (1 << 16) {
+                    seg.reserve(1 << 18);
+                }
+                let out_used = seg.len();
+                let spare = seg.capacity() - out_used;
+                let s = &mut *self.strm;
+                s.next_in = self.inbuf[self.in_pos..].as_ptr();
+                s.avail_in = self.in_len as u32;
+                s.next_out = unsafe { seg.as_mut_ptr().add(out_used) };
+                s.avail_out = spare as u32;
+                let ret = unsafe { z::inflate(s, z::Z_BLOCK) };
+                if ret != z::Z_OK && ret != z::Z_STREAM_END {
+                    bail!("gzip data error (inflate returned {ret})");
+                }
+                let used_in = self.in_len - s.avail_in as usize;
+                let have = spare - s.avail_out as usize;
+                let data_type = s.data_type;
+                // Safety: inflate wrote `have` initialised bytes after `out_used`.
+                unsafe { seg.set_len(out_used + have) };
+                self.in_pos += used_in;
+                self.in_len -= used_in;
+                let is_block_end = (data_type & 128) != 0 && (data_type & 64) == 0;
+                let is_unit_end = ret == z::Z_STREAM_END;
+                if is_unit_end {
+                    self.skip_gzfile_header(8)?;
+                    unsafe { z::inflateReset(&mut *self.strm) };
+                }
+                if is_block_end || is_unit_end {
+                    break;
+                }
+            }
+            if seg.len() >= MIN_SEGMENT {
+                break;
+            }
+            if self.in_len < 1 && is_eof {
+                break;
+            }
+        }
+        if seg.is_empty() {
+            return Ok(None);
+        }
+        // seekgz_find_linebreaks
+        let lbs: Vec<u32> = memchr::memchr_iter(b'\n', &seg).map(|i| i as u32).collect();
+        Ok(Some((seg, lbs)))
+    }
+}
+
+impl SeekGz {
+    /// `seekgz_gets(fp, buf, buf_len)`, bug included.
+    fn gets(&mut self, buf_len: usize, out: &mut Vec<u8>) -> Result<usize> {
+        let mut written = 0usize;
+        if !self.has_seg && !self.load_segment()? {
+            return Ok(0);
+        }
+        loop {
+            if !self.has_seg && !self.load_segment()? {
+                // A final line without '\n': upstream reads a freed block here (undefined).
+                // Return what was read; every caller then rejects the unterminated line.
+                return Ok(written);
+            }
+            let lbs = &self.seg_lbs;
+            let ptr = self.seg_ptr as i64;
+            let nl = lbs.len();
+            let mut is_end_line = false;
+            let consumed: usize;
+            if nl > 0 && ptr <= lbs[nl - 1] as i64 {
+                if ptr <= lbs[0] as i64 {
+                    consumed = (lbs[0] as i64 - ptr + 1) as usize;
+                } else {
+                    let (mut high, mut low) = (nl as i64 - 1, 0i64);
+                    let mut idx;
+                    loop {
+                        if high <= low + 1 {
+                            idx = low.min(high);
+                            break;
+                        }
+                        let mid = (high + low) / 2;
+                        let v = lbs[mid as usize] as i64;
+                        if v > ptr {
+                            high = mid;
+                        } else if v < ptr {
+                            low = mid;
+                        } else {
+                            idx = high; // the upstream bug: should be `mid`
+                            break;
+                        }
+                    }
+                    if idx > 0 {
+                        idx -= 1;
+                    }
+                    while (lbs[(idx + 1) as usize] as i64) < ptr {
+                        idx += 1;
+                    }
+                    consumed = (lbs[(idx + 1) as usize] as i64 - ptr + 1) as usize;
+                }
+                is_end_line = true;
+            } else {
+                consumed = self.seg.len() - self.seg_ptr;
+            }
+            let cp = consumed.min(buf_len - written);
+            out.extend_from_slice(&self.seg[self.seg_ptr..self.seg_ptr + cp]);
+            written += cp;
+            self.seg_ptr += consumed;
+            if self.seg_ptr >= self.seg.len() {
+                self.has_seg = false;
+            }
+            if is_end_line {
+                return Ok(written);
+            }
+        }
+    }
+}
+
+/// fgets semantics: append up to `limit` bytes, stopping after a `\n`.
+/// Returns whether at least one byte was read.
+fn fgets_into<R: BufRead + ?Sized>(rd: &mut R, limit: usize, out: &mut Vec<u8>, eof: &mut bool) -> Result<bool> {
+    let mut remaining = limit;
+    let mut any = false;
+    while remaining > 0 {
+        let buf = rd.fill_buf()?;
+        if buf.is_empty() {
+            *eof = true;
+            break;
+        }
+        let window = &buf[..buf.len().min(remaining)];
+        if let Some(pos) = memchr_nl(window) {
+            out.extend_from_slice(&window[..=pos]);
+            rd.consume(pos + 1);
+            return Ok(true);
+        }
+        let k = window.len();
+        out.extend_from_slice(window);
+        rd.consume(k);
+        remaining -= k;
+        any = true;
+    }
+    Ok(any)
+}
+
+#[inline]
+fn memchr_nl(s: &[u8]) -> Option<usize> {
+    memchr::memchr(b'\n', s)
+}
+
+#[inline]
+fn c_strlen(s: &[u8]) -> usize {
+    memchr::memchr(0, s).unwrap_or(s.len())
+}
+
+/// Reject inputs with NUL bytes. Upstream behaviour with them is undefined,
+/// so we fail loudly.
+pub fn check_no_nul(line: &[u8], what: &str) -> Result<()> {
+    if memchr::memchr(0, line).is_some() {
+        bail!("{what} contains a NUL byte; this is not supported (Rsubread's behaviour is undefined for such input)");
+    }
+    Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::io::Write;
+
+    fn tmp(name: &str, bytes: &[u8]) -> std::path::PathBuf {
+        let dir = std::env::temp_dir().join(format!("simreads-cio-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let p = dir.join(name);
+        std::fs::File::create(&p).unwrap().write_all(bytes).unwrap();
+        p
+    }
+
+    fn all_chunks(p: &Path, n: usize) -> Vec<Vec<u8>> {
+        let mut r = AutozipReader::open(p).unwrap();
+        let mut v = Vec::new();
+        let mut b = Vec::new();
+        loop {
+            let k = r.gets(n, &mut b).unwrap();
+            if k == 0 {
+                break;
+            }
+            v.push(b.clone());
+        }
+        v
+    }
+
+    #[test]
+    fn plain_first_chars_quirk() {
+        // With buf_size 5 a call reads at most 4 bytes, but the first call also
+        // gets the 2 sniffed bytes.
+        let p = tmp("a.txt", b"abcdefgh\nxy\n");
+        let c = all_chunks(&p, 5);
+        assert_eq!(c, vec![b"abcdef".to_vec(), b"gh\n".to_vec(), b"xy\n".to_vec()]);
+    }
+
+    #[test]
+    fn plain_two_byte_file() {
+        let p = tmp("b.txt", b"ab");
+        assert_eq!(all_chunks(&p, 10), vec![b"ab".to_vec()]);
+    }
+
+    #[test]
+    fn plain_one_byte_file_loses_byte() {
+        let p = tmp("c.txt", b"\n");
+        assert!(all_chunks(&p, 10).is_empty());
+    }
+}

@@ -1,0 +1,42 @@
+# Changelog
+
+All notable changes are recorded here. Versions follow
+[Semantic Versioning](https://semver.org/). Any change to the reads produced for
+a given input and seed is a breaking change, unless it fixes a difference from
+the pinned Rsubread version.
+
+## [Unreleased]
+
+### Added
+
+- `simreads sim`: byte-exact reimplementation of `Rsubread::simReads()`
+  (Rsubread 2.28.0, R 4.6.2). Supports single- and paired-end reads, all
+  three `strandSpecific` settings, truth in read names, the embedded 75 and
+  100 bp quality references and custom ones, and all fragment-length
+  parameters. Expression levels come from a TSV matched by transcript ID.
+- `simreads scan`: byte-exact reimplementation of `Rsubread::scanFasta()`.
+- `simreads cite`: prints the Rsubread and R citations.
+- Parallel gzip output (`--threads`, default 6), `--compression-level`,
+  `--no-compress`.
+- Differential test suite against R and Rsubread (`tests/`,
+  `tests/validation/`).
+
+### Validation notes
+
+- An independent review of the port against the Rsubread and R sources found
+  seven divergences. Each was reproduced in R and then fixed:
+  - Gzipped FASTA files with empty lines are now read as Rsubread reads them,
+    including its line-merge bug (docs/FIDELITY.md §3.1).
+  - Transcript names are checked with a literal port of `type.convert()`.
+    Name sets like `{TRUE, 1}` were refused although R keeps them as text, and
+    `{0x1p3, 1}` was accepted although R converts it.
+  - Expression fields are parsed as `scan()` parses them: spaces are dropped,
+    a blank field is NA, and `NAN` is NaN.
+  - Fractional `--fragment-length-min/max` and `--strand-specific 1.0` are
+    accepted, as R accepts them.
+
+### Not supported
+
+- `legacy = TRUE` (an explicit error).
+- Inputs for which Rsubread's behaviour is undefined (see
+  [docs/FIDELITY.md](docs/FIDELITY.md) §7): an explicit error.

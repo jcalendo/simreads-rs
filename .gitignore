@@ -1,0 +1,40 @@
+# --- Rust / Cargo ---
+/target
+# Cargo.lock is committed: this crate ships a binary.
+**/*.rs.bk
+*.pdb
+# cargo-mutants, cargo-llvm-cov, criterion
+/mutants.out*/
+*.profraw
+*.profdata
+/lcov.info
+
+# --- Profiling ---
+perf.data
+perf.data.old
+flamegraph.svg
+*.svg.tmp
+heaptrack.*
+callgrind.out.*
+massif.out.*
+
+# --- Project data (large or regenerated) ---
+/bench-data/
+/tests/data/rmath/
+/tests/validation/out/
+
+# --- Validation tooling (R / Python) ---
+.Rhistory
+.RData
+.Rproj.user/
+__pycache__/
+*.py[cod]
+.venv/
+
+# --- Editors / OS ---
+.idea/
+.vscode/
+*.swp
+*.swo
+*~
+.DS_Store

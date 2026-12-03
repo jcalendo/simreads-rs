@@ -1,0 +1,327 @@
+//! `simreads sim`: the equivalent of `set.seed(seed); Rsubread::simReads(...)`.
+//! Argument checks and their messages follow R/simReads.R:133-180.
+
+use crate::fasta::{Transcripts, load_fasta};
+use crate::fragments::{FragParams, sim_fragments};
+use crate::reads::{
+    MAX_SIMULATION_READ_LEN, MyRand, QualitySource, ReadParams, count_replicate_expressed, generate_reads,
+    load_quality_strings,
+};
+use crate::rmath::rng::RRng;
+use crate::rmath::strtod::r_numeric_field;
+use crate::rmath::typecvt::{RType, type_convert};
+use anyhow::{Context, Result, bail};
+use std::collections::HashMap;
+use std::path::{Path, PathBuf};
+
+pub static QUAL_75: &[u8] = include_bytes!("../assets/qualf/ref-quality-strings-20k-75bp-ERR1_59-SRR3649332.txt");
+pub static QUAL_100: &[u8] = include_bytes!("../assets/qualf/ref-quality-strings-20k-100bp-ERR2_70-SRR3045231.txt");
+
+pub struct SimConfig {
+    pub transcript_file: PathBuf,
+    pub expression_file: PathBuf,
+    pub output_prefix: PathBuf,
+    pub library_size: f64,
+    pub read_length: f64,
+    pub truth_in_read_names: bool,
+    pub simulate_sequencing_error: bool,
+    pub quality_reference: Option<PathBuf>,
+    pub paired_end: bool,
+    pub fragment_length_min: f64,
+    pub fragment_length_max: f64,
+    pub fragment_length_mean: f64,
+    pub fragment_length_sd: f64,
+    pub simplify_transcript_names: bool,
+    pub strand_specific: f64,
+    pub seed: i32,
+    pub threads: usize,
+    pub compress: bool,
+}
+
+pub struct SimResult {
+    pub names: Vec<Vec<u8>>,
+    pub lengths: Vec<usize>,
+    pub n_reads: Vec<i32>,
+}
+
+/// `as.integer(x + 0.5)` as simReads applies it to non-integer `library.size`/`read.length`.
+/// It equals `x` for integral `x`, so it is applied unconditionally.
+fn r_round_int(x: f64, what: &str) -> Result<i32> {
+    if !x.is_finite() {
+        bail!("invalid {what}: {x}");
+    }
+    let v = x + 0.5;
+    if v >= 2147483648.0 || v <= -2147483649.0 {
+        bail!("invalid {what}: {x} (NA in R)");
+    }
+    Ok(v.trunc() as i32)
+}
+
+/// Reads the expression TSV: `TranscriptID<TAB>level`.
+///
+/// The values are what `read.delim(file, header = FALSE, colClasses =
+/// c("character", "numeric"), quote = "", na.strings = c("NA", "NaN", ""),
+/// comment.char = "")` gives in R (see [`r_numeric_field`]), with NA and NaN
+/// then set to 0 as `simReads()` does. A UTF-8 byte-order mark is removed, as R does
+/// in a UTF-8 locale, and CRLF line ends are accepted. One extension: the first
+/// line is taken as a header if its value field is neither a number nor NA.
+pub fn read_expression(path: &Path, tx: &Transcripts) -> Result<Vec<f64>> {
+    let text = std::fs::read(path).with_context(|| format!("cannot read expression file '{}'", path.display()))?;
+    let text = text.strip_prefix(b"\xef\xbb\xbf").unwrap_or(&text);
+    let index: HashMap<&[u8], usize> = tx.names.iter().enumerate().map(|(i, n)| (n.as_slice(), i)).collect();
+    let mut expr: Vec<Option<f64>> = vec![None; tx.names.len()];
+    for (lineno, raw) in text.split(|&b| b == b'\n').enumerate() {
+        let line = raw.strip_suffix(b"\r").unwrap_or(raw);
+        if line.is_empty() {
+            continue;
+        }
+        if line.contains(&b'\r') {
+            bail!(
+                "expression file line {}: carriage return inside a line; not supported",
+                lineno + 1
+            );
+        }
+        let mut parts = line.splitn(3, |&b| b == b'\t');
+        let id = parts.next().unwrap();
+        let val = parts
+            .next()
+            .ok_or_else(|| anyhow::anyhow!("expression file line {}: expected 'TranscriptID<TAB>level'", lineno + 1))?;
+        if parts.next().is_some() {
+            bail!("expression file line {}: more than two columns", lineno + 1);
+        }
+        let Some(v) = r_numeric_field(val) else {
+            if lineno == 0 {
+                continue; // header
+            }
+            bail!(
+                "expression file line {}: '{}' is not a number (scan() expected 'a real')",
+                lineno + 1,
+                String::from_utf8_lossy(val)
+            );
+        };
+        let v = match v {
+            Some(x) if !x.is_nan() => x,
+            _ => 0.0, // expression.levels[is.na(expression.levels)] <- 0
+        };
+        let Some(&i) = index.get(id) else {
+            bail!(
+                "expression file line {}: transcript '{}' is not in the FASTA file",
+                lineno + 1,
+                String::from_utf8_lossy(id)
+            );
+        };
+        if expr[i].is_some() {
+            bail!(
+                "expression file: transcript '{}' is listed more than once",
+                String::from_utf8_lossy(id)
+            );
+        }
+        expr[i] = Some(v);
+    }
+    let missing: Vec<String> = tx
+        .names
+        .iter()
+        .zip(&expr)
+        .filter(|(_, e)| e.is_none())
+        .take(5)
+        .map(|(n, _)| String::from_utf8_lossy(n).into_owned())
+        .collect();
+    if !missing.is_empty() {
+        let n_missing = expr.iter().filter(|e| e.is_none()).count();
+        bail!(
+            "Number of expression levels does not match the number of transcripts in the input fasta file: \
+             {n_missing} transcript(s) have no expression level (e.g. {}). Give every transcript a level (0 or NA for none).",
+            missing.join(", ")
+        );
+    }
+    Ok(expr.into_iter().map(|e| e.unwrap()).collect())
+}
+
+/// R's `read.delim()` of the `.faSummary` table (inside `scanFasta`) would
+/// mangle or coerce some transcript names before they reach the C code, which
+/// then behaves undefinedly. Such inputs are rejected.
+pub fn check_names_survive_read_delim(names: &[Vec<u8>]) -> Result<()> {
+    for n in names {
+        let s = std::str::from_utf8(n).map_err(|_| {
+            anyhow::anyhow!(
+                "transcript name '{}' is not valid UTF-8; not supported",
+                String::from_utf8_lossy(n)
+            )
+        })?;
+        if s.contains('"') || s.contains('\t') || s.contains('\r') {
+            bail!(
+                "transcript name {s:?} contains a quote, tab or carriage return. Rsubread's scanFasta() mangles such names \
+                 (read.delim), after which simReads() behaves undefinedly; not supported. (CRLF line endings cause this.)"
+            );
+        }
+        if s == "NA" {
+            bail!("a transcript is named 'NA', which R reads as a missing value; not supported");
+        }
+    }
+    let refs: Vec<&[u8]> = names.iter().map(|n| n.as_slice()).collect();
+    let ty = type_convert(&refs);
+    if ty != RType::Character {
+        bail!(
+            "R's read.delim() would read these transcript names as {ty:?}, not as text (type.convert), \
+             and Rsubread's simReads() would then pass them to C as strings, which is undefined behaviour; \
+             not supported. Rename the transcripts (for example with a letter prefix)."
+        );
+    }
+    Ok(())
+}
+
+/// Everything computed before any output is written.
+pub struct Prepared {
+    pub tx: Transcripts,
+    pub frags: crate::fragments::Fragments,
+    pub quals: Vec<Vec<u8>>,
+    pub mr: MyRand,
+    pub rp: ReadParams,
+}
+
+impl Prepared {
+    /// Generates the reads (in upstream order) into `sink`, then returns the summary table.
+    pub fn write<F: FnMut(&[u8], &[u8]) -> Result<()>>(mut self, sink: F) -> Result<SimResult> {
+        generate_reads(
+            &mut self.mr,
+            &self.tx,
+            &self.tx.names,
+            &self.frags,
+            &self.quals,
+            &self.rp,
+            sink,
+        )?;
+        Ok(SimResult {
+            names: self.tx.names,
+            lengths: self.tx.lengths,
+            n_reads: self.frags.n_fragments,
+        })
+    }
+}
+
+pub fn prepare(cfg: &SimConfig) -> Result<Prepared> {
+    // Rsubread validates expression levels first, but needs them in FASTA order; we
+    // load the FASTA (with scanFasta's checks) to match by ID.
+    let library_size = r_round_int(cfg.library_size, "library.size")?;
+    if library_size < 1 {
+        bail!("At least one read should be generated.");
+    }
+    if library_size > 100 * 1000 * 1000 {
+        bail!("The current version cannot generate more than 100 million reads/fragments in a single run");
+    }
+    let read_length = r_round_int(cfg.read_length, "read.length")?;
+    if !(1..=MAX_SIMULATION_READ_LEN as i32).contains(&read_length) {
+        bail!("The read length must be between 1 and 250.");
+    }
+    // R compares the values as given, then .simFragments() truncates them with as.integer().
+    let (fmin, fmax) = (cfg.fragment_length_min, cfg.fragment_length_max);
+    if fmin.is_nan() || fmax.is_nan() {
+        bail!("missing value where TRUE/FALSE needed (fragment.length.min/max)");
+    }
+    if fmin < read_length as f64 {
+        bail!("The minimum fragment length cannot be lower than the output read length.");
+    }
+    if fmin > fmax {
+        bail!("Maximum fragment length must be greater than or equal to the minimum fragment length.");
+    }
+    let r_as_integer = |x: f64, what: &str| -> Result<i32> {
+        if !(x > -2147483649.0 && x < 2147483648.0) {
+            bail!("{what} = {x} is NA after as.integer() in R; not supported");
+        }
+        Ok(x.trunc() as i32)
+    };
+    let fragment_length_min = r_as_integer(fmin, "fragment.length.min")?;
+    let fragment_length_max = r_as_integer(fmax, "fragment.length.max")?;
+    if !(cfg.fragment_length_mean >= 1.) {
+        bail!("Mean fragment length must be >= 1");
+    }
+    if !cfg.fragment_length_sd.is_finite() || cfg.fragment_length_sd == 0.0 {
+        bail!("fragment.length.sd must be finite and non-zero (Rsubread's behaviour is undefined otherwise)");
+    }
+    // strandSpecific %in% c(0, 1, 2)
+    let strand_specific = match cfg.strand_specific {
+        0.0 => 0,
+        1.0 => 1,
+        2.0 => 2,
+        _ => bail!("The value of strandSpecific must be 0, 1 or 2."),
+    };
+
+    let tx = load_fasta(&cfg.transcript_file, cfg.simplify_transcript_names, cfg.threads)?;
+    if tx.names.is_empty() {
+        bail!("the FASTA file contains no transcripts");
+    }
+    check_names_survive_read_delim(&tx.names)?;
+    if tx.seq.iter().any(|&b| b >= 0x80) {
+        bail!(
+            "the FASTA sequences contain non-ASCII bytes; Rsubread's reverse complement is undefined for them; not supported"
+        );
+    }
+    let expr = read_expression(&cfg.expression_file, &tx)?;
+    let min_e = expr.iter().cloned().fold(f64::INFINITY, f64::min);
+    let max_e = expr.iter().cloned().fold(f64::NEG_INFINITY, f64::max);
+    if min_e < 0. {
+        bail!("Negative expression values are not allowed.");
+    }
+    if max_e == 0. {
+        bail!("The specified transcript expression levels are all zero.");
+    }
+    if expr.iter().any(|v| !v.is_finite()) {
+        bail!("infinite expression levels are not supported");
+    }
+
+    let quals = if cfg.simulate_sequencing_error {
+        match &cfg.quality_reference {
+            Some(p) => load_quality_strings(QualitySource::File(p), read_length as usize)?,
+            None => match read_length {
+                75 => load_quality_strings(QualitySource::Embedded(QUAL_75), 75)?,
+                100 => load_quality_strings(QualitySource::Embedded(QUAL_100), 100)?,
+                _ => bail!(
+                    "To simulate sequencing errors in reads that are neither 100-bp nor 75-bp long, you need to provide a file containing reference quality strings of the same length as the output reads."
+                ),
+            },
+        }
+    } else {
+        Vec::new()
+    };
+
+    // --- the random stream, exactly as in R ---
+    let mut rng = RRng::set_seed(cfg.seed);
+    // scanFasta() -> gen_rnaseq_reads_main -> myrand_srand(0): 4 unif_rand() draws
+    for _ in 0..4 {
+        rng.unif_rand();
+    }
+    let lengths: Vec<i32> = tx
+        .lengths
+        .iter()
+        .map(|&l| i32::try_from(l).map_err(|_| anyhow::anyhow!("transcript too long")))
+        .collect::<Result<_>>()?;
+    let fp = FragParams {
+        library_size,
+        min: fragment_length_min,
+        max: fragment_length_max,
+        mean: cfg.fragment_length_mean,
+        sd: cfg.fragment_length_sd,
+    };
+    let frags = sim_fragments(&mut rng, &lengths, &expr, &fp)?;
+    let mr = MyRand::srand_from_r(&mut rng);
+
+    let total_dup = count_replicate_expressed(&tx, &frags.n_fragments);
+    if total_dup > 0 {
+        eprintln!(
+            "Warning: there are {total_dup} transcripts that have replicate sequences and the wanted expression levels are non-zero. You may use scanFasta() to find their names."
+        );
+    }
+    let rp = ReadParams {
+        read_length: read_length as usize,
+        paired_end: cfg.paired_end,
+        strand_specific,
+        truth_in_read_names: cfg.truth_in_read_names,
+    };
+    Ok(Prepared {
+        tx,
+        frags,
+        quals,
+        mr,
+        rp,
+    })
+}

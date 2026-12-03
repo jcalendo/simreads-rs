@@ -1,0 +1,26 @@
+# Reference run of Rsubread::simReads() for the differential test.
+# Usage: Rscript ref_sim.R key=value ...
+#   fasta, expr (TSV: id<TAB>level), prefix, seed, lib, rl, truth(0/1), err(0/1),
+#   qref (path or ""), pe(0/1), min, max, mean, sd, simplify(0/1), ss(0/1/2)
+suppressPackageStartupMessages(library(Rsubread))
+kv <- commandArgs(trailingOnly = TRUE)
+a <- setNames(sub("^[^=]*=", "", kv), sub("=.*$", "", kv))
+num <- function(k) as.numeric(a[[k]])
+flag <- function(k) a[[k]] == "1"
+simplify <- flag("simplify")
+# Transcript order and names, as simReads sees them (scanFasta also draws from the RNG,
+# which is harmless here because set.seed() follows).
+meta <- scanFasta(a[["fasta"]], simplify, quiet = TRUE)
+tab <- read.delim(a[["expr"]], header = FALSE, colClasses = c("character", "numeric"),
+                  quote = "", na.strings = c("NA", "NaN", ""), comment.char = "")
+expr <- tab[[2]][match(meta$TranscriptID, tab[[1]])]
+stopifnot(!anyNA(match(meta$TranscriptID, tab[[1]])))
+qref <- if (nzchar(a[["qref"]])) a[["qref"]] else NULL
+set.seed(as.integer(a[["seed"]]))
+res <- simReads(a[["fasta"]], expr, a[["prefix"]], library.size = num("lib"), read.length = num("rl"),
+                truth.in.read.names = flag("truth"), simulate.sequencing.error = flag("err"),
+                quality.reference = qref, paired.end = flag("pe"),
+                fragment.length.min = num("min"), fragment.length.max = num("max"),
+                fragment.length.mean = num("mean"), fragment.length.sd = num("sd"),
+                simplify.transcript.names = simplify, strandSpecific = num("ss"))
+write.table(res, paste0(a[["prefix"]], ".counts.tsv"), sep = "\t", quote = FALSE, row.names = FALSE)

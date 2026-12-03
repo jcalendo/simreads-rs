@@ -1,0 +1,139 @@
+# Generate reference values from R itself for the ported R RNG/math routines.
+# Usage: Rscript ref_rmath.R OUTDIR
+# Values are written with %.17g, which round-trips doubles exactly.
+a <- commandArgs(trailingOnly = TRUE)
+out <- a[1]
+dir.create(out, showWarnings = FALSE, recursive = TRUE)
+stopifnot(identical(RNGkind(), c("Mersenne-Twister", "Inversion", "Rejection")))
+f17 <- function(x) sprintf("%.17g", x)
+wl <- function(con, ...) writeLines(paste(c(...), collapse = " "), con)
+
+seeds <- c(0L, 1L, 42L, -1L, 123456789L, -2147483647L, 2147483647L, 20261202L)
+
+# 1. set.seed state + runif stream
+con <- file(file.path(out, "unif.txt"), "w")
+for (s in seeds) {
+  set.seed(s)
+  st <- .Random.seed
+  wl(con, "seed", s, "state", st[-1])
+  wl(con, "runif", f17(runif(3000)))
+}
+close(con)
+
+# 2. rbinom grid; after each batch record one more runif to pin the stream position
+con <- file(file.path(out, "rbinom.txt"), "w")
+ns <- c(1, 2, 5, 29, 30, 31, 60, 100, 1000, 12345, 1e5, 1e7, 99999999)
+ps <- c(1e-9, 1e-4, 0.003, 0.01, 0.1, 0.3, 0.49999, 0.5, 0.50001, 0.7, 0.97, 0.999999)
+i <- 0L
+for (n in ns) for (p in ps) {
+  i <- i + 1L
+  set.seed(1000L + i)
+  x <- rbinom(400, n, p)
+  wl(con, "case", 1000L + i, f17(n), f17(p), "x", x, "next", f17(runif(1)))
+}
+close(con)
+
+# 3. rmultinom on assorted probability vectors (including zeros and huge K)
+con <- file(file.path(out, "rmultinom.txt"), "w")
+set.seed(7)
+cases <- list()
+for (K in c(1, 2, 3, 10, 500, 20000, 250000)) for (size in c(0L, 1L, 37L, 100000L, 10000000L)) {
+  pr <- rexp(K)^3
+  if (K > 3) pr[sample.int(K, K %/% 4)] <- 0
+  cases[[length(cases) + 1]] <- list(K = K, size = size, prob = pr)
+}
+for (ci in seq_along(cases)) {
+  cc <- cases[[ci]]
+  set.seed(500L + ci)
+  x <- rmultinom(1L, size = cc$size, prob = cc$prob)
+  wl(con, "case", 500L + ci, cc$size, "prob", f17(cc$prob))
+  wl(con, "x", x, "next", f17(runif(1)))
+}
+close(con)
+
+# 4. sample.int(n, size, TRUE, prob): both walker (nc > 200) and inversion
+con <- file(file.path(out, "sample.txt"), "w")
+mk <- list(
+  unif = function(n) rep(1, n),
+  gam = function(n) exp(dgamma(seq_len(n) + 74, shape = 20.25, scale = 180 / 20.25, log = TRUE)),
+  sparse = function(n) { p <- rexp(n); p[seq(1, n, by = 3)] <- 0; p },
+  skew = function(n) rexp(n)^6,
+  ties = function(n) rep(c(1, 2, 2, 3), length.out = n)
+)
+for (n in c(1, 2, 5, 100, 200, 201, 202, 250, 426, 1000, 5000)) for (nm in names(mk)) {
+  set.seed(99L)
+  pr <- mk[[nm]](n)
+  if (all(pr == 0)) next
+  set.seed(3000L + n)
+  x <- sample.int(n, size = 2000, replace = TRUE, prob = pr)
+  wl(con, "case", 3000L + n, n, nm, "prob", f17(pr))
+  wl(con, "x", x, "next", f17(runif(1)))
+}
+close(con)
+
+# 5. dgamma(log=TRUE) over shape/scale grids as simReads derives them
+con <- file(file.path(out, "dgamma.txt"), "w")
+x <- c(seq(1, 2000), 0.5, 1e-300, 1e5, 1e8)
+for (mean in c(10, 50, 100, 180, 250, 300)) for (sd in c(1, 5, 10, 20, 40, 50, 60, 72, 80, 100, 150, 180, 200, 300, 500)) {
+  alpha <- (mean / sd)^2
+  beta <- mean / alpha
+  wl(con, "par", f17(mean), f17(sd), f17(alpha), f17(beta), "y", f17(dgamma(x, shape = alpha, scale = beta, log = TRUE)))
+}
+close(con)
+
+# 6. long-double reductions
+con <- file(file.path(out, "vec.txt"), "w")
+set.seed(11)
+for (k in 1:40) {
+  v <- switch(k %% 4 + 1, rexp(1000) * 10^runif(1000, -10, 10), rnorm(5000), exp(rnorm(426, -5, 3)), -rexp(100) * 1e300)
+  wl(con, "v", f17(v))
+  wl(con, "sum", f17(sum(v)), "mean", f17(mean(v)), "cumsum", f17(cumsum(v)))
+}
+close(con)
+cat("ok\n")
+
+# 7. R_strtod as used by read.delim(colClasses = "numeric"): random decimal strings
+set.seed(77)
+rd <- function(k) paste(sample(0:9, k, replace = TRUE), collapse = "")
+strs <- c(
+  vapply(1:60000, function(i) paste0(rd(sample(1:20, 1)), ".", rd(sample(1:25, 1))), ""),
+  vapply(1:60000, function(i) sprintf("%.*e", sample(0:20, 1), runif(1) * 10^sample(-40:40, 1)), ""),
+  vapply(1:60000, function(i) sprintf("%.17g", rexp(1)^sample(1:6, 1)), ""),
+  vapply(1:60000, function(i) format(runif(1) * 10^sample(-20:20, 1), digits = 15), ""),
+  vapply(1:20000, function(i) paste0(rd(sample(1:12, 1)), "e", sample(-330:310, 1)), ""),
+  as.character(sample.int(1e9, 20000)),
+  "8.492659077107216e-16", "1.9716e-12", "0x1A", "0x1.8p3", "0x.8", "-0x10p-2", "  12.5", "12.5  ", "+3", "-0",
+  "1e-320", "4.9e-324", "2.5e-324", "1.7976931348623157e308", "1.8e308", "Inf", "-inf", "Infinity", "NaN", ".5", "5.",
+  "0.000000000000000000000000000001e-290", "123456789012345678901234567890e-330")
+writeLines(strs, file.path(out, "strtod_in.txt"))
+x <- read.delim(file.path(out, "strtod_in.txt"), header = FALSE, colClasses = "numeric", quote = "", comment.char = "",
+                strip.white = FALSE, na.strings = character(0))[[1]]
+writeLines(sprintf("%.17g", x), file.path(out, "strtod_out.txt"))
+cat("strtod ok\n")
+
+# 8. type.convert() classes for transcript-name columns (as read.delim types the .faSummary table)
+set.seed(88)
+pool <- c("TRUE", "T", "F", "FALSE", "true", "True", "1", "-2", "+3", "007", "2147483647", "-2147483648", "99999999999",
+          "1.5", ".5", "5.", "1e5", "1E-3", "1e", "1d5", "0x1p3", "0x10", "0x1.8", "0x", "0xg", "Inf", "-inf", "Infinity",
+          "NaN", "nan", "NA", "NAN", "NAi", "NA  ", " ", "", "  ", "1i", "2+3i", "1-2i", "i", "3+i", "1e5i", "0x1p3i",
+          " 7", "7 ", " 7 ", "\v3", "3\v", "tx1", "ENST00000456328.2", "1 2", "1,5", "-", "+", ".", "e5", "1L", "0b1")
+con <- file(file.path(out, "typecvt.txt"), "w")
+for (k in 1:20000) {
+  x <- sample(pool, sample(1:4, 1), replace = TRUE)
+  cl <- class(type.convert(x, as.is = TRUE, na.strings = "NA"))
+  writeLines(paste(c(cl, sprintf("%d", nchar(x, type = "bytes")), x), collapse = "\t"), con)
+}
+close(con)
+
+# 9. numeric fields as the simulation harness reads expression values (ref_sim.R)
+bits <- c("1", "2", "0", ".", "5", "e", "E", "-", "+", " ", " ", "x", "p", "N", "A", "a", "n", "I", "f", "i", "\v")
+fields <- c(vapply(1:30000, function(i) paste(sample(bits, sample(1:7, 1), replace = TRUE), collapse = ""), ""),
+            "1 000", " N A ", "  ", "NAN", "- 2", "NaN", "", "1e 5", "0x 1p3", "nan", "+Inf ", "\v3", "3\v", "NA", "N A N")
+ok <- vapply(fields, function(f) {
+  con <- textConnection(paste0("id\t", f))
+  r <- tryCatch(read.delim(con, header = FALSE, colClasses = c("character", "numeric"), quote = "",
+                           na.strings = c("NA", "NaN", ""), comment.char = "")$V2, error = function(e) "ERR")
+  if (identical(r, "ERR")) "ERR" else if (is.na(r) && !is.nan(r)) "NA" else sprintf("%.17g", r)
+}, "")
+writeLines(paste(ok, fields, sep = "\t"), file.path(out, "numfield.txt"))
+cat("typecvt/numfield ok\n")
