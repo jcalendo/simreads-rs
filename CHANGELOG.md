@@ -9,6 +9,8 @@ the pinned Rsubread version.
 
 ### Added
 
+- `tests/validation/run_qualf.sh`: differential regression cases using real 50, 125 and
+  150 bp quality references (downloaded and checksum-pinned, not stored in the repo).
 - `simreads sim`: byte-exact reimplementation of `Rsubread::simReads()`
   (Rsubread 2.28.0, R 4.6.2). Supports single- and paired-end reads, all
   three `strandSpecific` settings, truth in read names, the embedded 75 and

@@ -155,6 +155,7 @@ them.
 | Simulation grid | 72/72 pass |
 | Real data: 4 scans and 10 sims, including GENCODE 10M pairs (R 469.6 s, `simreads` 26.7 s) | 14/14 pass |
 | Extra checks (`run_extras.sh`): thread counts 1–64 and levels 1/6/9/uncompressed against R; read lengths 101, 150, 248 and 249/250 with custom quality references and 250 without errors; seeds 0, ±(2³¹−1), −2³¹ and 2³¹; a 0x80–0xFF quality reference; an all-zero expression table; `scan` to stdout; a 12 MB uncompressed FASTA | 26/26 pass |
+| Real quality references (`run_qualf.sh`): ENCODE-derived 20k-string files at 50, 125 and 150 bp (downloaded, pinned by SHA-256), single- and paired-end, 200k reads each, yeast | 6/6 pass |
 | `bench.sh`, yeast 1M pairs, six thread/level settings | all identical to R |
 
 Found and fixed during this run:
@@ -302,6 +303,7 @@ tests/validation/diff_scan.sh out/gzb out/gzblank/*.fa.gz
 tests/validation/run_sim_grid.sh out/grid
 tests/validation/run_real.sh out/real gencode.v50.transcripts.fa.gz Saccharomyces_cerevisiae.R64-1-1.cdna.all.fa.gz
 tests/validation/run_extras.sh out/extras Saccharomyces_cerevisiae.R64-1-1.cdna.all.fa.gz
+tests/validation/run_qualf.sh out/qualf Saccharomyces_cerevisiae.R64-1-1.cdna.all.fa.gz
 python3 -I tests/validation/manifest.py out > golden-manifest.tsv
 ```
 
