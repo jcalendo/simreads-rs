@@ -229,8 +229,55 @@ pub fn generate_reads<F: FnMut(&[u8], &[u8]) -> Result<()>>(
     let mut seqbuf = vec![0u8; rl];
     let mut numbuf = itoa_buf();
 
+    // Upstream: `read_pick_i %= total; ...; read_pick_i += A_LARGE_PRIME_FOR_MOD;`.
+    // After the first reduction read_pick_i < total, so (read_pick_i + PRIME) % total equals
+    // read_pick_i + (PRIME % total), minus total if that reaches total: no division per read.
+    // The pick order depends on nothing drawn per read, so the fragment entries and sequence
+    // windows of upcoming reads can be prefetched (a cache hint only; values are unchanged).
+    if total_reads == 0 {
+        return Ok(());
+    }
+    read_pick_i %= total_reads;
+    let step = A_LARGE_PRIME_FOR_MOD % total_reads;
+    let advance = |p: u64| {
+        let q = p + step;
+        if q >= total_reads { q - total_reads } else { q }
+    };
+    let ahead = |mut p: u64, n: usize| {
+        for _ in 0..n {
+            p = advance(p);
+        }
+        p
+    };
+    let mut pf_frag = ahead(read_pick_i, PF_FRAG);
+    let mut pf_tx = ahead(read_pick_i, PF_TX);
+    let mut pf_seq = ahead(read_pick_i, PF_SEQ);
+
     for read_i in 0..total_reads {
-        read_pick_i %= total_reads;
+        {
+            let k = pf_frag as usize;
+            prefetch(frags.transcript.as_ptr().wrapping_add(k));
+            prefetch(frags.start.as_ptr().wrapping_add(k));
+            prefetch(frags.frag_len.as_ptr().wrapping_add(k));
+            let k = pf_tx as usize;
+            let t = frags.transcript[k] as usize - 1;
+            prefetch(tx.offsets.as_ptr().wrapping_add(t));
+            prefetch(tx.lengths.as_ptr().wrapping_add(t));
+            let k = pf_seq as usize;
+            let t = frags.transcript[k] as usize - 1;
+            let base = tx.offsets[t] + frags.start[k] as usize - 1;
+            let far = base + frags.frag_len[k] as usize - rl;
+            for pos in [base, far] {
+                let mut off = 0;
+                while off < rl + 63 {
+                    prefetch(tx.seq.as_ptr().wrapping_add(pos + off));
+                    off += 64;
+                }
+            }
+            pf_frag = advance(pf_frag);
+            pf_tx = advance(pf_tx);
+            pf_seq = advance(pf_seq);
+        }
         let pick = read_pick_i as usize;
         let tid = frags.transcript[pick] as usize; // 1-based
         let start_offset = frags.start[pick] as i64 - 1;
@@ -288,9 +335,26 @@ pub fn generate_reads<F: FnMut(&[u8], &[u8]) -> Result<()>>(
             )?;
         }
         sink(&r1, &r2)?;
-        read_pick_i += A_LARGE_PRIME_FOR_MOD;
+        read_pick_i = advance(read_pick_i);
     }
     Ok(())
+}
+
+/// Prefetch distances, in reads, for the three dependent loads of a read: the fragment
+/// entry, then the transcript's offset, then the sequence window.
+const PF_FRAG: usize = 24;
+const PF_TX: usize = 12;
+const PF_SEQ: usize = 6;
+
+/// A cache hint. Never faults and has no effect on values, even for an out-of-range address.
+#[inline(always)]
+fn prefetch<T>(p: *const T) {
+    #[cfg(target_arch = "x86_64")]
+    unsafe {
+        std::arch::x86_64::_mm_prefetch::<{ std::arch::x86_64::_MM_HINT_T0 }>(p as *const i8);
+    }
+    #[cfg(not(target_arch = "x86_64"))]
+    let _ = p;
 }
 
 #[allow(clippy::too_many_arguments)]
