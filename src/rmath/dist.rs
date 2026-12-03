@@ -274,7 +274,13 @@ pub fn unif_index(rng: &mut RRng, dn: f64) -> f64 {
     if dn <= 0. {
         return 0.0;
     }
-    let bits = log2(dn).ceil() as i32;
+    unif_index_bits(rng, dn, log2(dn).ceil() as i32)
+}
+
+/// [`unif_index`] for `dn > 0`, with `bits = ceil(log2(dn))` (libm's `log2`) computed
+/// by the caller: it depends only on `dn`, so a sampler computes it once.
+#[inline]
+fn unif_index_bits(rng: &mut RRng, dn: f64, bits: i32) -> f64 {
     loop {
         let dv = rbits(rng, bits);
         if !(dn <= dv) {
@@ -336,8 +342,16 @@ fn revsort(a0: &mut [f64], ib0: &mut [i32]) {
 /// It builds the tables once (as `do_sample` does per call) and then draws
 /// one value at a time, consuming the RNG exactly as the C loop does.
 pub enum Sampler {
-    Walker { n: i32, q: Vec<f64>, a: Vec<i32> },
-    Inversion { cum: Vec<f64>, perm: Vec<i32> },
+    Walker {
+        n: i32,
+        bits: i32,
+        q: Vec<f64>,
+        a: Vec<i32>,
+    },
+    Inversion {
+        cum: Vec<f64>,
+        perm: Vec<i32>,
+    },
 }
 
 impl Sampler {
@@ -381,7 +395,13 @@ impl Sampler {
             for (i, qi) in q.iter_mut().enumerate() {
                 *qi += i as f64;
             }
-            Ok(Sampler::Walker { n: ni, q, a })
+            // n >= 1 here (nc > 200), so unif_index's `dn <= 0` branch never applies.
+            Ok(Sampler::Walker {
+                n: ni,
+                bits: log2(ni as f64).ceil() as i32,
+                q,
+                a,
+            })
         } else {
             // ProbSampleReplace
             let mut perm: Vec<i32> = (1..=ni).collect();
@@ -397,8 +417,8 @@ impl Sampler {
     #[inline]
     pub fn draw(&self, rng: &mut RRng) -> i32 {
         match self {
-            Sampler::Walker { n, q, a } => {
-                let k = unif_index(rng, *n as f64) as usize;
+            Sampler::Walker { n, bits, q, a } => {
+                let k = unif_index_bits(rng, *n as f64, *bits) as usize;
                 let ru = k as f64 + rng.unif_rand();
                 if ru < q[k] { k as i32 + 1 } else { a[k] + 1 }
             }
