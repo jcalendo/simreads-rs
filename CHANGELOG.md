@@ -7,6 +7,14 @@ the pinned Rsubread version.
 
 ## [Unreleased]
 
+### Changed
+
+- The default `--compression-level` is now 5 (was 6). libdeflate level 5 gives files
+  about the size of Rsubread's zlib level 6 output, with about 30% less compression
+  CPU time; GENCODE 10M pairs with default settings went from 18.5 s to 14.1 s on an
+  i5-9600K. The decompressed reads are unchanged; only the `.gz` bytes differ.
+  Use `--compression-level 6` for the previous files.
+
 ### Added
 
 - `tests/validation/run_qualf.sh`: differential regression cases using real 50, 125 and

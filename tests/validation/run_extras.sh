@@ -24,7 +24,7 @@ writeLines(paste(y\$TranscriptID, sprintf('%.17g', w), sep='\t'), 'y.tsv')" || e
 echo "== A. thread / compression determinism (multi-chunk output, vs R)"
 /bin/bash "$V/diff_sim.sh" "$O/det" ref fasta=$fa expr=e.tsv seed=22 lib=200000 pe=1 > det_ref.log; cat det_ref.log
 refmd5=$(gzip -dc det/ref.ref_R1.fastq.gz det/ref.ref_R2.fastq.gz | md5f)
-for cfg in "1 6" "2 6" "3 6" "16 6" "64 6" "6 1" "6 9" "1 1" "6 nc" "1 nc"; do
+for cfg in "1 6" "2 6" "3 6" "16 6" "64 6" "6 1" "6 5" "6 9" "1 1" "6 nc" "1 nc"; do
   set -- $cfg; th=$1; lv=$2; p="det/t${th}_l$lv"; rm -f "$p"_R?.fastq*
   opt=(--threads "$th"); [ "$lv" = nc ] && opt+=(--no-compress) || opt+=(--compression-level "$lv")
   "$bin" sim --transcript-file $fa --expression-levels e.tsv --output-prefix "$p" --seed 22 --library-size 200000 --paired-end "${opt[@]}" > "$p.counts" 2>/dev/null

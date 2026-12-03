@@ -106,9 +106,10 @@ struct SimArgs {
     /// Write uncompressed <PREFIX>_R1.fastq instead of .fastq.gz
     #[arg(long)]
     no_compress: bool,
-    /// gzip compression level (1 = fastest .. 9 = smallest). Rsubread uses zlib's default, 6.
-    /// The decompressed FASTQ is identical at every level.
-    #[arg(long, default_value_t = 6, value_parser = clap::value_parser!(u32).range(1..=9))]
+    /// gzip compression level (1 = fastest .. 9 = smallest). The default, libdeflate level 5,
+    /// gives files about the size of Rsubread's (zlib level 6). The decompressed FASTQ is
+    /// identical at every level.
+    #[arg(long, default_value_t = 5, value_parser = clap::value_parser!(u32).range(1..=9))]
     compression_level: u32,
 }
 

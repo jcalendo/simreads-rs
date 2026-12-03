@@ -23,7 +23,7 @@ rt=$(t Rscript "$here/ref_sim.R" fasta="$fa" expr="$ex" prefix="$O/ref" seed=1 l
      pe=$pe min=75 max=500 mean=180 sd=40 simplify=$simp ss=0)
 ref_md5=$(cat "$O"/ref_R?.fastq.gz | gzip -dc | md5sum)
 echo "R simReads: ${rt% *} s, peak RSS $(( ${rt#* } / 1024 )) MB"
-for cfg in "6 6" "1 6" "16 6" "6 1" "16 1" "6 nc"; do
+for cfg in "6 5" "6 6" "1 6" "16 6" "6 1" "16 1" "6 nc"; do
   set -- $cfg; th=$1; lv=$2
   opt=(--threads "$th"); [ "$lv" = nc ] && opt+=(--no-compress) || opt+=(--compression-level "$lv")
   ts=()

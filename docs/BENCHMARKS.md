@@ -21,7 +21,8 @@ checked to produce exactly R's decompressed output.
 * **Commands:** `tests/validation/bench.sh OUTDIR FASTA EXPR LIBSIZE --paired-end --simplify-transcript-names`.
   R runs once, with R's start-up included. Each `simreads` setting runs three
   times and the median is reported.
-* **Default `simreads` setting:** 6 threads, gzip level 6, as Rsubread uses.
+* **`simreads` setting:** 6 threads, gzip level 6 (the default when these runs
+  were made; the default is now level 5, see the macOS section).
 
 ## Results
 
@@ -53,7 +54,7 @@ decompressed output is the same at every level.
 * **Generating reads.** About 1 s per million pairs, in one thread.
   Rsubread's random-number generator (`myrand`) is sequential and has no
   jump-ahead, so reads cannot be generated in parallel and still match.
-* **Compression.** At the default level 6, compression dominates with few
+* **Compression.** At level 6, compression dominates with few
   threads. From about 6 threads on, read generation is the limit. At level 1,
   compression is almost free and the files are 64% larger.
 
@@ -80,7 +81,8 @@ Every simreads output was checked to match R's decompressed output.
 | Setting | Time | Peak RSS | Size (R1+R2) |
 |---|---|---|---|
 | R `simReads` | 40.9 s | 272 MB | |
-| 6 threads, level 6 (default) | 1.64 s | 146 MB | 113.1 MB |
+| 6 threads, level 5 (default) | 1.17 s | 144 MB | 115.3 MB |
+| 6 threads, level 6 | 1.64 s | 146 MB | 113.1 MB |
 | 1 thread, level 6 | 4.28 s | 88 MB | 113.1 MB |
 | 16 threads, level 6 | 1.66 s | 278 MB | 113.1 MB |
 | 6 threads, level 1 | 0.95 s | 137 MB | 123.9 MB |
@@ -115,11 +117,26 @@ Main changes, in commit order:
 
 Where the time goes now:
 
-* **Defaults:** limited by compression. libdeflate level 6 takes about 80% of
+* **Level 6:** limited by compression. libdeflate level 6 takes about 80% of
   all CPU time.
 * **Uncompressed or level 1:** limited by the serial `myrand` pass (about 1.5×10⁹
   draws for 10M 75-bp pairs, one dependent chain), plus single-threaded
   inflate of the FASTA and R's serial fragment draws.
 
-On this data, libdeflate level 5 gives files the same size as zlib level 6
-(+0.3%) with about 30% less compression CPU time. The default stays at 6.
+### Default compression level 5
+
+libdeflate level 5 gives files the same size as Rsubread's zlib level 6:
+
+* yeast R1: 57.97 MB vs 57.77 MB;
+* GENCODE 1M pairs, R1+R2: 115.7 MB vs 115.4 MB, about +0.3% (level 6 gives
+  114.0 MB);
+* about 30% less compression CPU time.
+
+The default is therefore level 5. The decompressed output is the same at every
+level.
+
+| Case (median of 3) | Level 6 | Level 5 (default) |
+|---|---|---|
+| GENCODE, 10M pairs, 6 threads | 18.46 s | 14.12 s |
+
+Before the performance work (`571755f`, zlib level 6), this case took 26.10 s.

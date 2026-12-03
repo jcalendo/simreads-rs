@@ -75,7 +75,7 @@ Rsubread's. The differences:
 | `expression.levels`: a numeric vector, in FASTA order | `--expression-levels`: a TSV of `TranscriptID<TAB>level`, matched by ID; `NA` or empty means 0 |
 | the per-transcript table returned as a data frame | written to standard output as TSV (`TranscriptID`, `Length`, `NReads`) |
 | `legacy = TRUE` | not supported (error) |
-| always gzip, zlib level 6 | gzip by default (libdeflate, level 6); `--compression-level 1..9`, `--no-compress`, `--threads` (default 6) |
+| always gzip, zlib level 6 | gzip by default (libdeflate level 5, about the size of zlib level 6); `--compression-level 1..9`, `--no-compress`, `--threads` (default 6) |
 
 The transcript IDs in the TSV are the FASTA names after
 `--simplify-transcript-names`, if you use that flag. To make the TSV in R from a
