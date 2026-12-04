@@ -9,10 +9,12 @@ description = "Byte-exact Rust reimplementation of Rsubread::simReads() and scan
 [dependencies]
 anyhow = "1.0.105"
 clap = { version = "4.6.10", features = ["derive"] }
+itoa = "1.0.14"
 libdeflater = "1.26.1"
 libz-rs-sys = "0.6.9"
 md-5 = "0.11.0"
 memchr = "2.8.3"
+rustc-hash = "2.1.0"
 rustc_apfloat = "0.2.3"
 
 # `cargo build --profile profiling`: release code with line tables, for samplers.

@@ -9,10 +9,11 @@
 use crate::cio::{AutozipReader, check_no_nul};
 use anyhow::{Result, bail};
 use md5::{Digest, Md5};
-use std::sync::{Arc, OnceLock};
+use rustc_hash::{FxHashMap, FxHashSet};
 use std::collections::HashMap;
 use std::io::Write;
 use std::path::Path;
+use std::sync::{Arc, OnceLock};
 
 /// `TRANSCRIPT_FASTA_LINE_WIDTH` in Rsubread.
 const LINE_WIDTH: usize = 1000;
@@ -36,10 +37,13 @@ fn header_name(line: &[u8], simplify: bool) -> &[u8] {
     body
 }
 
-fn hex_upper(d: &[u8]) -> String {
-    let mut s = String::with_capacity(32);
-    for b in d {
-        s.push_str(&format!("{:02X}", b));
+/// `"%02X"` of each byte, as upstream writes MD5s.
+fn hex_upper(d: &[u8; 16]) -> [u8; 32] {
+    const HEX: &[u8; 16] = b"0123456789ABCDEF";
+    let mut s = [0u8; 32];
+    for (i, b) in d.iter().enumerate() {
+        s[2 * i] = HEX[(b >> 4) as usize];
+        s[2 * i + 1] = HEX[(b & 15) as usize];
     }
     s
 }
@@ -48,19 +52,141 @@ fn hex_upper(d: &[u8]) -> String {
 pub struct SummaryRow {
     pub name: Vec<u8>,
     pub length: i64,
-    pub md5: String,
+    pub md5: [u8; 16],
 }
 
+/// Sequence bytes of whole transcripts, hashed together by one worker.
+struct HashBatch {
+    first_row: usize,
+    data: Vec<u8>,
+    /// End offset in `data` of each transcript.
+    ends: Vec<usize>,
+}
+
+/// About this many sequence bytes go to a hashing worker at a time.
+const HASH_BATCH_BYTES: usize = 8 << 20;
+
 /// Reproduces `grc_summary_fasta()`. Returns the rows in input order.
+///
+/// The parse runs on this thread exactly as upstream's loop does (so errors come in the
+/// same order); the MD5s of finished transcripts are computed on worker threads.
 pub fn scan_fasta(path: &Path, simplify: bool) -> Result<Vec<SummaryRow>> {
     let mut rd =
         AutozipReader::open(path).map_err(|_| anyhow::anyhow!("Error: cannot open the fasta file as input"))?;
-    let mut rows: Vec<SummaryRow> = Vec::new();
-    let mut names: HashMap<Vec<u8>, ()> = HashMap::new();
+    let workers = std::thread::available_parallelism().map_or(2, |n| n.get()).clamp(2, 9) - 1;
+    let (job_tx, job_rx) = std::sync::mpsc::sync_channel::<HashBatch>(workers * 2);
+    let job_rx = std::sync::Mutex::new(job_rx);
+    let (res_tx, res_rx) = std::sync::mpsc::channel::<(HashBatch, Vec<[u8; 16]>)>();
+    std::thread::scope(|sc| -> Result<Vec<SummaryRow>> {
+        for _ in 0..workers {
+            let (job_rx, res_tx) = (&job_rx, res_tx.clone());
+            std::thread::Builder::new()
+                .name("scan-md5".into())
+                .spawn_scoped(sc, move || {
+                    loop {
+                        let job = { job_rx.lock().unwrap().recv() };
+                        let Ok(job) = job else { break };
+                        let mut lo = 0;
+                        let d = job
+                            .ends
+                            .iter()
+                            .map(|&e| {
+                                let h = Md5::digest(&job.data[lo..e]).into();
+                                lo = e;
+                                h
+                            })
+                            .collect();
+                        if res_tx.send((job, d)).is_err() {
+                            break;
+                        }
+                    }
+                })
+                .expect("spawn scan-md5 thread");
+        }
+        drop(res_tx);
+        let mut free: Vec<HashBatch> = Vec::new();
+        let mut rows = Vec::new();
+        let assign = |rows: &mut Vec<SummaryRow>, free: &mut Vec<HashBatch>, (b, d): (HashBatch, Vec<[u8; 16]>)| {
+            for (k, h) in d.into_iter().enumerate() {
+                rows[b.first_row + k].md5 = h;
+            }
+            free.push(b);
+        };
+        let new_batch = |free: &mut Vec<HashBatch>, first_row: usize| {
+            let mut b = free.pop().unwrap_or_else(|| HashBatch {
+                first_row: 0,
+                data: Vec::with_capacity(HASH_BATCH_BYTES + LINE_WIDTH),
+                ends: Vec::new(),
+            });
+            b.first_row = first_row;
+            b.data.clear();
+            b.ends.clear();
+            b
+        };
+        let mut batch = new_batch(&mut free, 0);
+        let parsed = scan_lines(&mut rd, simplify, &mut rows, |rows, body| {
+            match body {
+                Some(bytes) => batch.data.extend_from_slice(bytes),
+                None => {
+                    // a transcript (the last row) is complete
+                    batch.ends.push(batch.data.len());
+                    if batch.data.len() >= HASH_BATCH_BYTES {
+                        while let Ok(r) = res_rx.try_recv() {
+                            assign(rows, &mut free, r);
+                        }
+                        let next = new_batch(&mut free, rows.len());
+                        job_tx
+                            .send(std::mem::replace(&mut batch, next))
+                            .expect("scan-md5 workers stopped");
+                    }
+                }
+            }
+        });
+        if !batch.ends.is_empty() {
+            job_tx.send(batch).expect("scan-md5 workers stopped");
+        }
+        drop(job_tx);
+        for r in res_rx.iter() {
+            assign(&mut rows, &mut free, r);
+        }
+        parsed?;
+        Ok(rows)
+    })
+}
+
+/// Upstream's line loop of `grc_summary_fasta()`. Pushes a row (with an MD5 to be filled
+/// in) for each transcript; `seq(rows, Some(bytes))` receives the uppercased sequence bytes
+/// of the open transcript, `seq(rows, None)` follows each pushed row.
+fn scan_lines(
+    rd: &mut AutozipReader,
+    simplify: bool,
+    rows: &mut Vec<SummaryRow>,
+    mut seq: impl FnMut(&mut Vec<SummaryRow>, Option<&[u8]>),
+) -> Result<()> {
+    let mut names: FxHashMap<Vec<u8>, ()> = FxHashMap::default();
     let mut seq_name: Option<Vec<u8>> = None;
     let mut seq_len: i64 = 0;
-    let mut ctx = Md5::new();
     let mut line = Vec::with_capacity(LINE_WIDTH);
+    fn finish(
+        rows: &mut Vec<SummaryRow>,
+        name: Vec<u8>,
+        seq_len: i64,
+        seq: &mut impl FnMut(&mut Vec<SummaryRow>, Option<&[u8]>),
+    ) -> Result<()> {
+        if seq_len < 1 {
+            bail!(
+                "Error: a transcript has no sequence: '{}'",
+                String::from_utf8_lossy(&name)
+            );
+        }
+        rows.push(SummaryRow {
+            name,
+            length: seq_len,
+            md5: [0; 16],
+        });
+        seq(rows, None);
+        Ok(())
+    }
     loop {
         let r = rd.gets(LINE_WIDTH - 1, &mut line)?;
         if r < 1 {
@@ -72,18 +198,7 @@ pub fn scan_fasta(path: &Path, simplify: bool) -> Result<Vec<SummaryRow>> {
         }
         if line[0] == b'>' {
             if let Some(name) = seq_name.take() {
-                if seq_len < 1 {
-                    bail!(
-                        "Error: a transcript has no sequence: '{}'",
-                        String::from_utf8_lossy(&name)
-                    );
-                }
-                let md5 = hex_upper(&std::mem::take(&mut ctx).finalize());
-                rows.push(SummaryRow {
-                    name,
-                    length: seq_len,
-                    md5,
-                });
+                finish(rows, name, seq_len, &mut seq)?;
                 seq_len = 0;
             }
             let name = header_name(&line, simplify).to_vec();
@@ -95,61 +210,52 @@ pub fn scan_fasta(path: &Path, simplify: bool) -> Result<Vec<SummaryRow>> {
             }
             names.insert(name.clone(), ());
             seq_name = Some(name);
-            ctx = Md5::new();
         } else {
-            // Sequence line. Note: upstream does this even before the first
-            // header; those bytes then count towards the first transcript's
-            // length (seq_len is not reset at the first header). Reproduced.
+            // Sequence line. Note: upstream does this even before the first header; those
+            // bytes then count towards the first transcript's length (seq_len is not reset
+            // at the first header) but not its MD5 (the MD5 context is reset at every
+            // header). Reproduced.
             let body = &mut line[..r - 1];
             body.make_ascii_uppercase();
-            ctx.update(&*body);
+            if seq_name.is_some() {
+                seq(rows, Some(body));
+            }
             seq_len += (r - 1) as i64;
         }
     }
     if let Some(name) = seq_name.take() {
-        if seq_len < 1 {
-            bail!(
-                "Error: a transcript has no sequence: '{}'",
-                String::from_utf8_lossy(&name)
-            );
-        }
-        let md5 = hex_upper(&ctx.finalize());
-        rows.push(SummaryRow {
-            name,
-            length: seq_len,
-            md5,
-        });
+        finish(rows, name, seq_len, &mut seq)?;
     }
-    Ok(rows)
+    Ok(())
 }
 
 /// Writes the `.faSummary` table byte-for-byte as upstream does, and returns
 /// the number of transcripts whose sequence occurs more than once (for the warning).
 pub fn write_summary<W: Write>(rows: &[SummaryRow], out: &mut W) -> Result<usize> {
-    let mut occ: HashMap<&str, i64> = HashMap::new();
+    let mut occ: FxHashMap<[u8; 16], i64> = FxHashMap::default();
+    occ.reserve(rows.len());
     for r in rows {
-        *occ.entry(r.md5.as_str()).or_insert(0) += 1;
+        *occ.entry(r.md5).or_insert(0) += 1;
     }
     out.write_all(b"TranscriptID\tLength\tMD5\tUnique\tOccurrence\tDuplicated\n")?;
-    let mut seen: HashMap<&str, ()> = HashMap::new();
+    let mut seen: FxHashSet<[u8; 16]> = FxHashSet::default();
+    seen.reserve(rows.len());
     let mut total_rep = 0usize;
+    let mut ib = itoa::Buffer::new();
     for r in rows {
-        let rep = occ[r.md5.as_str()];
+        let rep = occ[&r.md5];
         if rep > 1 {
             total_rep += 1;
         }
-        let is_reprs = !seen.contains_key(r.md5.as_str());
-        seen.insert(r.md5.as_str(), ());
+        let is_reprs = seen.insert(r.md5);
         out.write_all(&r.name)?;
-        writeln!(
-            out,
-            "\t{}\t{}\t{}\t{}\t{}",
-            r.length,
-            r.md5,
-            if rep > 1 { "FALSE" } else { "TRUE" },
-            rep,
-            if is_reprs { "FALSE" } else { "TRUE" }
-        )?;
+        out.write_all(b"\t")?;
+        out.write_all(ib.format(r.length).as_bytes())?;
+        out.write_all(b"\t")?;
+        out.write_all(&hex_upper(&r.md5))?;
+        out.write_all(if rep > 1 { b"\tFALSE\t" } else { b"\tTRUE\t" })?;
+        out.write_all(ib.format(rep).as_bytes())?;
+        out.write_all(if is_reprs { b"\tFALSE\n" } else { b"\tTRUE\n" })?;
     }
     Ok(total_rep)
 }
@@ -344,13 +450,16 @@ pub fn md5_all(t: &Transcripts, threads: usize) -> Vec<[u8; 16]> {
     per_transcript(t, threads, "md5", |s| Md5::digest(s).into())
 }
 
+/// One worker's `(transcript index, MD5)` pairs.
+type Md5Part = Vec<(usize, [u8; 16])>;
+
 /// The MD5s of the expressed transcripts, computed in the background from the moment the
 /// FASTA is loaded. Which transcripts are expressed is known only after the fragments are
 /// drawn: from then on ([`Md5Job::set_expressed`]) unexpressed transcripts are skipped.
 /// The result is used only for the duplicate-sequence warning, which counts expressed
 /// transcripts only, so skipped entries never matter.
 pub struct Md5Job {
-    workers: Vec<std::thread::JoinHandle<Vec<(usize, [u8; 16])>>>,
+    workers: Vec<std::thread::JoinHandle<Md5Part>>,
     expressed: Arc<OnceLock<Vec<bool>>>,
 }
 
@@ -362,8 +471,12 @@ impl Md5Job {
         let workers = ranges_by_bytes(t, threads)
             .into_iter()
             .map(|r| {
-                let (seq, offsets, lengths, expressed) =
-                    (Arc::clone(&t.seq), Arc::clone(&offsets), Arc::clone(&lengths), Arc::clone(&expressed));
+                let (seq, offsets, lengths, expressed) = (
+                    Arc::clone(&t.seq),
+                    Arc::clone(&offsets),
+                    Arc::clone(&lengths),
+                    Arc::clone(&expressed),
+                );
                 std::thread::Builder::new()
                     .name("md5".into())
                     .spawn(move || {

@@ -357,7 +357,9 @@ pub fn prepare(cfg: &SimConfig) -> Result<Prepared> {
             fragment_length_min,
             fragment_length_max,
         )?;
-        let classes = classes.join().map_err(|_| anyhow::anyhow!("base-class worker panicked"))?;
+        let classes = classes
+            .join()
+            .map_err(|_| anyhow::anyhow!("base-class worker panicked"))?;
         Ok((r.0, r.1, r.2, classes))
     })?;
     tx.classes = classes;
