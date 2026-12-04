@@ -150,6 +150,15 @@ not through zlib's `gzgets`. `simreads` reproduces it step by step:
 
 ## 5a. Other arguments
 
+* Numeric arguments (`--library-size`, `--read-length`, `--fragment-length-*`,
+  `--strand-specific`) are read with the same `R_strtod` port as the expression
+  levels (§5), so each is the double R's `as.numeric()` gives for that text, which
+  is also the double of the same literal in R code. Rust's correctly rounded parser
+  differs for about 1 in 8,000 decimals with many digits (`589.62660889`), and a
+  one-ulp difference in `mean` or `sd` can change the fragment table. R's syntax
+  applies: `Inf`, `NaN`, hex (`0x1p4`) and surrounding white space are accepted;
+  `NA` is refused. Checked against 130,020 `as.numeric()` values (`ref_rmath.R`
+  section 11, `cargo test literal_matches_as_numeric`).
 * `library.size` and `read.length` are rounded with `as.integer(x + 0.5)`.
 * `fragment.length.min`/`max` may be fractional: R checks them as given
   (`min < read.length`, `min > max`), and `.simFragments()` then truncates them

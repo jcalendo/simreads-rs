@@ -316,3 +316,26 @@ fn numeric_field_matches_read_delim() {
 fn numeric_field_multibyte_matches_read_delim() {
     check_numeric_field("numfield_mb.txt", 3000);
 }
+
+/// simreads reads its numeric arguments with `r_strtod`, so that each is the double R's
+/// `as.numeric()` (or the same literal in R code) gives: Rust's correctly rounded parser
+/// differs for about 1 in 8,000 decimals with many digits.
+#[test]
+fn literal_matches_as_numeric() {
+    use simreads::rmath::strtod::r_strtod;
+    let d = std::fs::read_to_string(PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("tests/data/rmath/literal.txt"))
+        .expect("run ref_rmath.R first");
+    let (mut n, mut rust_differs) = (0, 0);
+    for line in d.lines() {
+        let (want, s) = line.split_once('\t').unwrap();
+        let (got, end) = r_strtod(s.as_bytes(), false);
+        assert_eq!(end, s.len(), "{s}: not read to the end");
+        assert!(same(got, f(want)), "{s}: R gives {want}, simreads {got:e}");
+        if s.parse::<f64>().is_ok_and(|x| !same(x, got)) {
+            rust_differs += 1;
+        }
+        n += 1;
+    }
+    assert!(n > 100000, "{n} cases");
+    assert!(rust_differs > 0, "no case where R's parse differs from Rust's");
+}

@@ -62,10 +62,10 @@ struct SimArgs {
           value_parser = clap::value_parser!(i32).range(-2147483647..=2147483647))]
     seed: i32,
     /// Number of reads/fragments [library.size]
-    #[arg(long, default_value_t = 1e5)]
+    #[arg(long, default_value_t = 1e5, value_parser = r_number)]
     library_size: f64,
     /// Read length [read.length]
-    #[arg(long, default_value_t = 75.0)]
+    #[arg(long, default_value_t = 75.0, value_parser = r_number)]
     read_length: f64,
     /// Put transcript name and position(s) in read names [truth.in.read.names]
     #[arg(long)]
@@ -80,22 +80,22 @@ struct SimArgs {
     #[arg(long)]
     paired_end: bool,
     /// [fragment.length.min]
-    #[arg(long, default_value = "75", allow_hyphen_values = true)]
+    #[arg(long, default_value = "75", allow_hyphen_values = true, value_parser = r_number)]
     fragment_length_min: f64,
     /// [fragment.length.max]
-    #[arg(long, default_value = "500", allow_hyphen_values = true)]
+    #[arg(long, default_value = "500", allow_hyphen_values = true, value_parser = r_number)]
     fragment_length_max: f64,
     /// [fragment.length.mean]
-    #[arg(long, default_value_t = 180.0, allow_hyphen_values = true)]
+    #[arg(long, default_value_t = 180.0, allow_hyphen_values = true, value_parser = r_number)]
     fragment_length_mean: f64,
     /// [fragment.length.sd]
-    #[arg(long, default_value_t = 40.0, allow_hyphen_values = true)]
+    #[arg(long, default_value_t = 40.0, allow_hyphen_values = true, value_parser = r_number)]
     fragment_length_sd: f64,
     /// Truncate transcript names at the first '|' or space [simplify.transcript.names]
     #[arg(long)]
     simplify_transcript_names: bool,
     /// 0 = unstranded, 1 = R1 from 5' end (forward), 2 = R1 from 3' end (reverse) [strandSpecific]
-    #[arg(long, default_value = "0", allow_hyphen_values = true)]
+    #[arg(long, default_value = "0", allow_hyphen_values = true, value_parser = r_number)]
     strand_specific: f64,
     /// Not supported: Rsubread's legacy fragment model. Fails with an error.
     #[arg(long, hide = true)]
@@ -111,6 +111,19 @@ struct SimArgs {
     /// identical at every level.
     #[arg(long, default_value_t = 5, value_parser = clap::value_parser!(u32).range(1..=9))]
     compression_level: u32,
+}
+
+/// Parses a numeric argument the way R reads the same text as a number (`as.numeric()`, or
+/// a literal in R code): R 4.6.2's `R_strtod`, which is not correctly rounded. Rust's own
+/// parser gives a different double for about 1 in 8,000 decimals with many digits (e.g.
+/// 589.62660889), and so could give other fragment lengths than the same call in R.
+fn r_number(s: &str) -> std::result::Result<f64, String> {
+    let (v, end) = simreads::rmath::strtod::r_strtod(s.as_bytes(), false);
+    let rest = &s.as_bytes()[end..];
+    if s.trim().is_empty() || end == 0 || !rest.iter().all(|&c| simreads::rmath::strtod::isspace(c)) {
+        return Err(format!("'{s}' is not a number (R's as.numeric() gives NA)"));
+    }
+    Ok(v)
 }
 
 fn main() {

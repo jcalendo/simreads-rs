@@ -219,3 +219,19 @@ con <- file(file.path(out, "numfield_mb.txt"), "wb")
 writeLines(paste(mok, mfields, sep = "\t"), con, useBytes = TRUE)
 close(con)
 cat("typecvt_mb/numfield_mb ok\n")
+
+# 11. Numbers as simReads() gets them from R code: as.numeric() of the text simreads gets on
+# its command line (the same double as the literal in R code; checked below). Decimals with
+# many digits, exponents, hex and the special values.
+set.seed(92)
+n <- 100000
+digits <- function(k) vapply(k, function(m) paste(sample(0:9, m, TRUE), collapse = ""), "")
+lits <- c(paste0(sample(0:5000, n, TRUE), ".", digits(sample(1:16, n, TRUE))),
+          paste0(digits(sample(1:20, 20000, TRUE)), "e", sample(-12:12, 20000, TRUE)),
+          paste0(".", digits(sample(1:20, 10000, TRUE))),
+          "1e5", "1e+05", "-0", "0x1p4", "0x1A", "Inf", "-Inf", "inf", "Infinity", "NaN", "1e-320", "1.8e308",
+          "180", "40", "75", "100000", "0.5", "99.5", "74.5", "100000000.4")
+v <- as.numeric(lits)
+stopifnot(identical(v[1:1000], vapply(lits[1:1000], function(t) eval(parse(text = t)), 0, USE.NAMES = FALSE)))
+writeLines(paste(sprintf("%.17g", v), lits, sep = "\t"), file.path(out, "literal.txt"))
+cat("literal ok\n")
