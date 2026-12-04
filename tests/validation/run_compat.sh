@@ -1,0 +1,145 @@
+#!/usr/bin/env bash
+# Compatibility cases at the edges of what Rsubread's simReads() accepts, vs Rsubread:
+# CRLF FASTA, unusual transcript names, a fragment-length sweep, short transcripts,
+# quality-file quirks, argument boundaries, gzip containers. Inputs come from
+# make_compat_inputs.py (deterministic). Each case goes through diff_sim.sh: identical
+# output, or both fail for the named reasons.
+# Usage: run_compat.sh OUTDIR [GENCODE_FASTA_GZ]
+set -u
+here="$(cd "$(dirname "$0")" && pwd)"
+. "$here/preflight.sh"
+O="$1"; G="${2:-}"
+mkdir -p "$O"; O="$(cd "$O" && pwd)"; I="$O/in"
+python3 -I "$here/make_compat_inputs.py" "$I" >/dev/null || exit 2
+python3 -I "$here/make_gz_blank_fastas.py" "$O/gzc" >/dev/null || exit 2
+pass=0; fail=0
+run() { if "$here/diff_sim.sh" "$O/sim" "$@"; then pass=$((pass+1)); else fail=$((fail+1)); fi; }
+F() { echo "fasta=$I/$1.fa expr=$I/$1.tsv"; }
+mangled="contains a quote, tab, carriage return or line break"
+assert="unsatisfied assertion in RsimReads.c|caught segfault"
+# scanFasta() mangles the table for these names; R then stops in .simFragments() or crashes
+garbled="$assert|NA in probability vector|no positive probabilities"
+nap="NA in probability vector"
+
+echo "== A. CRLF line endings"
+for pe in 0 1; do for ss in 0 1 2; do
+  run "crlf_s_pe${pe}_ss$ss" $(F s_crlf) simplify=1 pe=$pe ss=$ss truth=$((ss % 2)) seed=$((100 + 3 * pe + ss)) lib=3000
+done; done
+run crlf_s_noerr $(F s_crlf) simplify=1 pe=1 err=0 truth=1 seed=110 lib=3000
+run crlf_plain   $(F crlf) seed=111 lib=1000 "rerr=$garbled" "serr=$mangled"
+
+echo "== B. transcript names"
+run n_na_mid            $(F n_na_mid) seed=201 pe=1 truth=1 lib=3000
+run n_na_first          $(F n_na_first) seed=202 truth=1 lib=3000
+run n_dbl_then_text     $(F n_dbl_then_text) seed=203 truth=1 lib=3000
+run n_lead_space        $(F n_lead_space) seed=204 pe=1 truth=1 lib=3000
+run n_utf8              $(F n_utf8) seed=205 pe=1 truth=1 lib=3000
+run n_long              $(F n_long) seed=206 pe=1 truth=1 lib=3000
+run n_special           $(F n_special) seed=207 truth=1 lib=3000
+run n_nbsp_only         $(F n_nbsp_only) seed=208 truth=1 lib=3000
+run n_ideo_space_only   $(F n_ideo_space_only) seed=209 truth=1 lib=3000
+run n_ideo_space_first  $(F n_ideo_space_first) seed=210 truth=1 lib=3000
+run n_latin1_second     $(F n_latin1_second) seed=211 pe=1 truth=1 lib=3000
+run n_hash_first        $(F n_hash_first) seed=212 truth=1 lib=3000
+run n_latin1_first      $(F n_latin1_first) seed=213 lib=100 "rerr=invalid multibyte string at '<e9>tx'" "serr=invalid multibyte string at '<e9>tx'"
+run n_int_latin1        $(F n_int_latin1) seed=214 lib=100 "rerr=invalid multibyte string at '<e9>'" "serr=invalid multibyte string at '<e9>'"
+run n_tf                $(F n_tf) seed=215 lib=100 "rerr=$assert" "serr=would read these transcript names as Logical"
+run n_int               $(F n_int) seed=216 lib=100 "rerr=$assert" "serr=would read these transcript names as Integer"
+run n_quote             $(F n_quote) seed=217 lib=100 "rerr=$garbled" "serr=$mangled"
+run n_tab               $(F n_tab) seed=218 lib=100 "rerr=$garbled" "serr=$mangled"
+run n_newline           $(F n_newline) seed=219 lib=100 "rerr=$assert" "serr=$mangled"
+
+echo "== C. fragment lengths"
+i=0
+for sd in 1 1.25 1.5 1.75 2 2.25 2.5 2.75 3 3.25 3.5 3.75 4 4.25 4.5 4.75 5 5.25 5.5 5.75 6 6.25 6.5 6.75 7 7.25 7.5 7.75 8; do
+  # at mean 180, sd <= 3.25 overflows exp(dgamma - mean) in .simFragments()
+  e=(); case $sd in 1|1.*|2|2.*|3|3.25) e=("rerr=$nap" "serr=$nap");; esac
+  i=$((i + 1)); run "frag_sd$sd" $(F frag) seed=$((320 + i)) mean=180 sd=$sd lib=3000 err=0 ${e[@]+"${e[@]}"}
+done
+run frag_mean1000   $(F frag) seed=301 mean=1000 sd=100 lib=3000 pe=1
+run frag_mean30     $(F frag) seed=302 mean=30 sd=10 lib=3000 pe=1
+run frag_mean_eq_sd $(F frag) seed=303 mean=40 sd=40 lib=3000
+run frag_mean1      $(F frag) seed=304 mean=1 sd=40 lib=3000
+run frag_min_eq_max $(F frag) seed=305 min=200 max=200 mean=200 sd=0.1 lib=3000 pe=1
+run frag_min_max_76 $(F frag) seed=306 min=75 max=76 lib=3000 pe=1 truth=1
+run frag_max_huge   $(F frag) seed=307 max=100000 mean=3000 sd=2000 lib=3000 pe=1
+run frag_sd_tiny    $(F frag) seed=308 sd=1e-9 lib=3000 "rerr=$nap" "serr=$nap"
+run frag_sd_huge    $(F frag) seed=309 sd=1e4 lib=3000
+run frag_sd_neg     $(F frag) seed=311 sd=-40 lib=3000 pe=1
+for v in 0 -0 Inf NaN; do run "frag_sd_$v" $(F frag) seed=310 sd=$v lib=300 "rerr=$nap" "serr=$nap"; done
+run frag_mean_inf   $(F frag) seed=312 mean=Inf lib=300 "rerr=$nap" "serr=$nap"
+
+echo "== D. short transcripts"
+for ss in 1 2; do for pe in 0 1; do
+  run "short_ss${ss}_pe$pe" $(F short) seed=4$ss$pe ss=$ss pe=$pe truth=1 qref=$I/q_rl75_mixed.txt lib=3000
+done; done
+run short_min_max_rl $(F short) seed=430 min=75 max=75 mean=75 sd=5 pe=1 lib=3000
+
+echo "== E. quality references"
+run q_rl1_one      $(F frag) seed=501 rl=1 min=1 qref=$I/q_rl1_one.txt lib=3000 pe=1 truth=1
+# the first fgets of a plain file returns 2 more bytes, so "I\nI\n" is one 4-byte chunk
+qlen() { echo "rerr=quality.strings.must.be.$1-byte.long serr=quality.strings.must.be.$1-byte.long"; }
+run q_rl1_many     $(F frag) seed=502 rl=1 min=1 qref=$I/q_rl1_many.txt lib=3000 pe=1 $(qlen 1)
+run q_rl2_many     $(F frag) seed=503 rl=2 min=2 qref=$I/q_rl2_many.txt lib=3000
+run q_rl75_one     $(F frag) seed=504 qref=$I/q_rl75_one.txt lib=3000
+run q_rl75_onebyte $(F frag) seed=505 qref=$I/q_rl75_onebyte.txt lib=3000
+run q_rl75_bom     $(F frag) seed=506 qref=$I/q_rl75_bom.txt lib=3000 $(qlen 75)
+run q_rl75_low     $(F frag) seed=507 qref=$I/q_rl75_lowbytes.txt lib=3000 pe=1
+run q_rl75_high    $(F frag) seed=508 qref=$I/q_rl75_highbytes.txt lib=3000 pe=1
+run q_rl75_8bit    $(F frag) seed=509 qref=$I/q_rl75_8bit.txt lib=3000 pe=1
+run q_rl74_first77 $(F frag) seed=510 rl=74 min=74 qref=$I/q_rl74_first77.txt lib=3000 $(qlen 74)
+run q_rl249_one    $(F frag) seed=511 rl=249 min=249 max=3000 mean=800 sd=200 qref=$I/q_rl249_one.txt lib=2000
+run q_rl249_many   $(F frag) seed=512 rl=249 min=249 max=3000 mean=800 sd=200 qref=$I/q_rl249_many.txt lib=2000 pe=1 $(qlen 249)
+run q_rl250_one    $(F frag) seed=513 rl=250 min=250 max=3000 mean=800 sd=200 qref=$I/q_rl250_one.txt lib=2000
+run q_rl100_crlf   $(F frag) seed=514 rl=100 min=100 qref=$I/q_rl100_crlf.txt lib=2000 $(qlen 100)
+
+echo "== F. argument boundaries"
+run rl1_noerr   $(F frag) seed=601 rl=1 min=1 err=0 lib=3000 pe=1 truth=1
+run rl2_noerr   $(F frag) seed=602 rl=2 min=2 err=0 lib=3000
+run rl74_5      $(F frag) seed=603 rl=74.5 lib=3000
+run rl99_5      $(F frag) seed=604 rl=99.5 min=100 lib=3000 pe=1
+run lib0_5      $(F frag) seed=605 lib=0.5 truth=1
+run lib0_4      $(F frag) seed=606 lib=0.4 "rerr=At least one read should be generated" "serr=At least one read should be generated"
+run ss_neg0     $(F frag) seed=607 ss=-0 lib=3000
+run ss_1_0      $(F frag) seed=608 ss=1.0 lib=3000 pe=1
+run ss_0_5      $(F frag) seed=609 ss=0.5 lib=100 "rerr=strandSpecific must be 0, 1 or 2" "serr=strandSpecific must be 0, 1 or 2"
+run shuffled    fasta=$I/shuf.fa expr=$I/shuf_shuffled.tsv seed=610 lib=5000 pe=1 truth=1
+if [ -n "$G" ]; then
+  Rscript -e "m <- Rsubread::scanFasta('$G', TRUE, quiet = TRUE); set.seed(5)
+    writeLines(paste(m\$TranscriptID, round(rlnorm(nrow(m)), 4), sep = '\t'), '$O/g.tsv')" || exit 2
+  run gencode_lib1 fasta=$G expr="$O/g.tsv" simplify=1 seed=611 lib=1 truth=1
+fi
+# simreads' own defaults equal simReads()'s: only the required options, vs the defaults case
+"$here/diff_sim.sh" "$O/sim" defaults $(F frag) seed=612 > "$O/defaults.log"; cat "$O/defaults.log"
+"$bin" sim --transcript-file "$I/frag.fa" --expression-levels "$I/frag.tsv" --output-prefix "$O/sim/defaults.min" --seed 612 > /dev/null 2>&1
+if grep -q '^PASS' "$O/defaults.log" && cmp -s <(gunz "$O/sim/defaults.min_R1.fastq.gz") <(gunz "$O/sim/defaults.ref_R1.fastq.gz"); then
+  echo "PASS  defaults_minimal  (only the required options give R's defaults)"; pass=$((pass+1))
+else echo "FAIL  defaults_minimal"; fail=$((fail+1)); fi
+
+echo "== G. gzip containers"
+for f in gz_stored gz_sync gz_full gz_empty_first gz_empty_mid gz_empty_last gz_split_midline gz_header; do
+  run "$f" fasta=$I/$f.fa.gz expr=$I/gz.tsv seed=7 lib=3000 pe=1 truth=1
+done
+# Rsubread crashes on these (R's log shows the crash; simreads refuses)
+crash="caught segfault|double free or corruption|free\(\)|corrupted"
+run gz_nonl    fasta=$I/gz_nonl.fa.gz expr=$I/gz.tsv seed=7 lib=100 "rerr=$crash" "serr=line width of the fasta file excessed"
+run gz_garbage fasta=$I/gz_garbage.fa.gz expr=$I/gz.tsv seed=7 lib=100 "rerr=$crash" "serr=data after the end of a gzip member"
+run gz_trunc   fasta=$I/gz_trunc.fa.gz expr=$I/gz.tsv seed=7 lib=100 "rerr=$crash" "serr=line width of the fasta file excessed"
+# the empty-line merge corpus: every file R's scanFasta() reads, with levels from R
+Rscript -e "
+suppressPackageStartupMessages(library(Rsubread))
+for (f in Sys.glob('$O/gzc/*.fa.gz')) for (s in c(FALSE, TRUE)) {
+  m <- tryCatch(scanFasta(f, s, quiet = TRUE), error = function(e) NULL)
+  if (is.null(m) || anyNA(m\$TranscriptID) || any(duplicated(m\$TranscriptID))) next
+  set.seed(nchar(f) + s); v <- round(rlnorm(nrow(m), 0, 1), 3); v[sample.int(nrow(m), nrow(m) %/% 4)] <- 0
+  writeLines(paste(m\$TranscriptID, v, sep = '\t'), sub('[.]fa[.]gz\$', if (s) '.s.tsv' else '.p.tsv', f))
+}" > /dev/null 2>&1 || exit 2
+k=0
+for t in "$O"/gzc/*.tsv; do
+  f="${t%.?.tsv}.fa.gz"; b="$(basename "$t" .tsv)"; s=0; case $t in *.s.tsv) s=1;; esac
+  k=$((k + 1))
+  run "gzc_$b" fasta="$f" expr="$t" simplify=$s seed=$k lib=2000 pe=$((k % 2)) truth=$(((k / 2) % 2)) ss=$((k % 3))
+done
+
+echo "compat: $pass passed, $fail failed"
+[ $fail -eq 0 ]
