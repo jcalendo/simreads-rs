@@ -229,10 +229,18 @@ fn check_type_convert(file: &str, min: usize) {
         let strs: Vec<String> = x.iter().map(|s| String::from_utf8_lossy(s).into_owned()).collect();
         let got = type_convert(&x);
         if let Some(msg) = f[0].strip_prefix(b"ERR:") {
-            let msg = String::from_utf8_lossy(msg);
             match got {
-                Err(e) => assert_eq!(e.to_string(), msg, "type.convert({strs:?})"),
-                Ok(t) => panic!("type.convert({strs:?}): R stops with {msg:?}, simreads gives {t:?}"),
+                Err(e) => assert_eq!(
+                    e.r_message(),
+                    msg,
+                    "type.convert({strs:?}): R {:?}, simreads {:?}",
+                    String::from_utf8_lossy(msg),
+                    e.to_string()
+                ),
+                Ok(t) => panic!(
+                    "type.convert({strs:?}): R stops with {:?}, simreads gives {t:?}",
+                    String::from_utf8_lossy(msg)
+                ),
             }
             errs += 1;
         } else {
@@ -261,6 +269,12 @@ fn type_convert_matches_r() {
 #[test]
 fn type_convert_multibyte_matches_r() {
     check_type_convert("typecvt_mb.txt", 20000);
+}
+
+/// Longer strings: R's error message and its byte budget (`InvalidMultibyte::r_message`).
+#[test]
+fn type_convert_multibyte_message_matches_r() {
+    check_type_convert("typecvt_mbmsg.txt", 20000);
 }
 
 /// Checks `r_numeric_field` on `value<TAB>field` lines from `ref_rmath.R`.

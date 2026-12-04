@@ -115,7 +115,14 @@ struct SimArgs {
 
 fn main() {
     if let Err(e) = run() {
-        eprintln!("{e:#}");
+        match e.downcast_ref::<sim::NameNotDecodable>() {
+            // R's message can hold bytes that are not UTF-8: write them as they are
+            Some(m) => {
+                let mut err = std::io::stderr().lock();
+                let _ = err.write_all(&m.message()).and_then(|_| err.write_all(b"\n"));
+            }
+            None => eprintln!("{e:#}"),
+        }
         std::process::exit(1);
     }
 }

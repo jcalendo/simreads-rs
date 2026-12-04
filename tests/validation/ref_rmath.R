@@ -187,6 +187,22 @@ for (k in 1:20000) {
   writeLines(paste(c(cl, sprintf("%d", nchar(x, type = "bytes")), x), collapse = "\t"), con, useBytes = TRUE)
 }
 close(con)
+# Longer strings, so that R's error message hits its byte budget (Mbrtowc gives
+# mbrtowc() at most MB_CUR_MAX bytes, less every byte written) at many positions.
+mpieces <- c(letters[1:8], " ", "1", b(0xe9), b(0x80), b(0xfe), b(0xe4, 0xb8, 0xad), b(0xe4, 0xb8),
+             b(0xc2, 0xa0), b(0xc2), b(0xe3, 0x80, 0x80), b(0xf0, 0x9f, 0x98, 0x80), b(0xf0, 0x9f),
+             b(0xf4, 0x90, 0x80, 0x80), b(0xf8, 0x88, 0x80, 0x80, 0x80), b(0xfc, 0x84, 0x80, 0x80, 0x80, 0x80),
+             b(0xc0, 0x80), b(0xe0, 0x80, 0x80), b(0xe0, 0x80), b(0xed, 0xa0, 0x80), b(0xed, 0xa0), b(0xe0, 0xa0, 0x80))
+set.seed(91)
+con <- file(file.path(out, "typecvt_mbmsg.txt"), "wb")
+for (k in 1:20000) {
+  x <- paste(sample(mpieces, sample(3:12, 1), replace = TRUE), collapse = "")
+  x <- c(x, sample(c("a", "1", "T"), 1))
+  cl <- tryCatch(class(type.convert(x, as.is = TRUE, na.strings = "NA")),
+                 error = function(e) paste0("ERR:", conditionMessage(e)))
+  writeLines(paste(c(cl, sprintf("%d", nchar(x, type = "bytes")), x), collapse = "\t"), con, useBytes = TRUE)
+}
+close(con)
 mbits <- c(rep(c("1", "2", ".", "e", "-", " "), 4), "i", "N", "A", "\v", "\f",
            rep(c(b(0xe3, 0x80, 0x80), b(0xe1, 0x9a, 0x80), b(0xe2, 0x80, 0xa9), b(0xe2, 0x80, 0x8a)), 2),
            b(0xc2, 0xa0), b(0xe9), b(0x85), b(0x1c), b(0xe2, 0x80, 0x87), b(0xe4, 0xb8), "é")

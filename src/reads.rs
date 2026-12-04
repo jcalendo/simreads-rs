@@ -87,6 +87,9 @@ pub enum QualitySource<'a> {
 pub fn load_quality_strings(src: QualitySource, read_length: usize) -> Result<Vec<Vec<u8>>> {
     let mut rd = match src {
         QualitySource::None => return Ok(Vec::new()),
+        // A directory opens with fopen(); fgetc() and fgets() then read nothing, so
+        // Rsubread loads no strings (all qualities 'H', no sequencing errors).
+        QualitySource::File(p) if p.is_dir() => return Ok(Vec::new()),
         QualitySource::File(p) => {
             let rd = AutozipReader::open(p)
                 .map_err(|_| anyhow::anyhow!("Error: cannot open reference quality file '{}'", p.display()))?;

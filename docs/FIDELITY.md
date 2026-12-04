@@ -116,7 +116,13 @@ not through zlib's `gzgets`. `simreads` reproduces it step by step:
 * The embedded references for 75 and 100 bp are byte-identical copies of
   Rsubread's `inst/qualf` files (MD5s in CREDITS.md).
 * If the file holds zero strings, the quality is all `H` and no errors are
-  simulated.
+  simulated. That includes a directory given as the quality reference (`fopen`
+  succeeds, then nothing can be read) and a 1-byte file (`autozip_open` reads
+  two bytes to look for a gzip header and keeps them only if both exist).
+* Rsubread prints its warning about replicate sequences while loading the
+  FASTA, before it reads the quality file or opens the output files, so the
+  warning also comes before those errors. `simreads` prints it at the same
+  point relative to every other message.
 
 ## 5. Expression levels
 
@@ -213,12 +219,18 @@ and does not guess:
     the first byte sequence it cannot decode. It decodes only as far as the
     first character that is not white space, and only the strings the
     type-guessing passes look at, so `{tx1, \xe9tx}` is fine while
-    `{\xe9tx, tx1}` and `{1, \xe9}` stop R. `simreads` ports this
+    `{\xe9tx, tx1}` and `{1, \xe9}` stop R. R's message shows the rest of
+    the string with undecodable bytes as `<xx>`, but decodes it with at most
+    6 bytes (`MB_CUR_MAX`) less every byte written, and with glibc's state
+    carried over, so a long rest reads like `<e9>abcde<66>ghij`; `simreads`
+    reproduces that message byte for byte (including bytes glibc accepts
+    that are not UTF-8, written raw to stderr). `simreads` ports this
     (src/rmath/mbcs.rs: glibc's UTF-8 decoder, which accepts the original 5-
     and 6-byte forms, and glibc's `iswspace`, under which U+3000 and U+2000–
     U+200A except U+2007 are blank, but U+00A0 and U+001C–U+001F are not) and
-    fails with R's message. Tested against R on 20,000 more name sets and
-    4,966 expression fields with such bytes (`typecvt_mb.txt`,
+    fails with R's message. Tested against R on 40,000 more name sets (8,330
+    of them with R's message compared byte for byte) and 4,966 expression
+    fields with such bytes (`typecvt_mb.txt`, `typecvt_mbmsg.txt`,
     `numfield_mb.txt`).
 * An empty transcript name (`>` alone): the simulator's error path continues
   with a half-loaded transcript table.

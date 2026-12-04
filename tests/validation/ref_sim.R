@@ -10,10 +10,12 @@ flag <- function(k) a[[k]] == "1"
 simplify <- flag("simplify")
 # Transcript order and names, as simReads sees them (scanFasta also draws from the RNG,
 # which is harmless here because set.seed() follows).
-meta <- scanFasta(a[["fasta"]], simplify, quiet = TRUE)
+# If scanFasta() fails here, carry on: simReads() calls it again, after checking the
+# levels and the other arguments, and the error must come in simReads()'s order.
+meta <- tryCatch(scanFasta(a[["fasta"]], simplify, quiet = TRUE), error = function(e) NULL)
 tab <- read.delim(a[["expr"]], header = FALSE, colClasses = c("character", "numeric"),
                   quote = "", na.strings = c("NA", "NaN", ""), comment.char = "")
-i <- match(meta$TranscriptID, tab[[1]])
+i <- if (is.null(meta)) NA else match(meta$TranscriptID, tab[[1]])
 if (anyNA(i)) {
   # scanFasta() mangled names (a quote, a tab, a line break...): give the levels in file
   # order, so that simReads() itself shows what it does with them.

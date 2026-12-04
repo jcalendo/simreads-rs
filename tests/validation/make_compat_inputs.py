@@ -96,6 +96,21 @@ with open(os.path.join(out, "shuf_shuffled.tsv"), "wb") as f:
     f.writelines(lines)
 
 
+# H. Error order: a FASTA with a duplicate name, levels that are all zero or negative, a
+# FASTA with replicate sequences (Rsubread's warning comes before quality-file errors).
+dup = seq(700)
+with open(os.path.join(out, "dupname.fa"), "wb") as f:
+    f.write(b">a\n" + seq(500) + b"\n>b\n" + seq(600) + b"\n>a\n" + seq(400) + b"\n")
+with open(os.path.join(out, "dupname.tsv"), "wb") as f:
+    f.write(b"a\t1\nb\t2\n")
+write_fasta("dupseq", [(b"d1", dup), (b"d2", dup), (b"d3", seq(900)), (b"d4", dup)], levels=[b"1", b"2", b"1", b"0"])
+with open(os.path.join(out, "frag_zero.tsv"), "wb") as f:
+    f.write(b"".join(b"f%d_%d\t0\n" % (i, L) for i, L in enumerate(frag_lens)))
+with open(os.path.join(out, "frag_neg.tsv"), "wb") as f:
+    f.write(b"".join(b"f%d_%d\t%s\n" % (i, L, b"-1" if i == 3 else b"1") for i, L in enumerate(frag_lens)))
+names_case("n_latin1_long", [b"\xe9abcdefghij\xe4\xb8\xadxyz", b"tx1"])
+names_case("n_latin1_budget", [b"\xe9abc\xf0\x9f\x98\x80x\xc2", b"tx1"])
+
 # E. Quality references. Rsubread reads them with autozip_gets(fp, buf, 250); a plain
 # file's first call can return 2 more bytes (the first_chars sniff), so a first line of
 # read.length + 2 bytes behaves differently from the rest.

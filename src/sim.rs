@@ -9,6 +9,7 @@ use crate::reads::{
     Batch, MAX_SIMULATION_READ_LEN, MyRand, QualitySource, ReadParams, count_replicate_expressed, format_batch,
     load_quality_strings, produce_batches,
 };
+use crate::rmath::mbcs::InvalidMultibyte;
 use crate::rmath::rng::RRng;
 use crate::rmath::strtod::r_numeric_field;
 use crate::rmath::typecvt::{RType, type_convert};
@@ -211,8 +212,7 @@ pub fn check_names_survive_read_delim(names: &[Vec<u8>]) -> Result<()> {
         }
     }
     let refs: Vec<&[u8]> = names.iter().map(|n| n.as_slice()).collect();
-    let ty = type_convert(&refs)
-        .map_err(|e| anyhow::anyhow!("{e} (R's type.convert() of the transcript names, in scanFasta())"))?;
+    let ty = type_convert(&refs).map_err(NameNotDecodable)?;
     if ty != RType::Character {
         bail!(
             "R's read.delim() would read these transcript names as {ty:?}, not as text (type.convert), \
@@ -222,6 +222,30 @@ pub fn check_names_survive_read_delim(names: &[Vec<u8>]) -> Result<()> {
     }
     Ok(())
 }
+
+/// R stopped in `type.convert()` of the transcript names (see [`crate::rmath::mbcs`]).
+/// Its message can hold bytes that are not UTF-8: print [`NameNotDecodable::message`].
+#[derive(Debug)]
+pub struct NameNotDecodable(pub InvalidMultibyte);
+
+impl NameNotDecodable {
+    const CONTEXT: &'static [u8] = b" (R's type.convert() of the transcript names, in scanFasta())";
+
+    /// R's message, byte for byte, then where it comes from.
+    pub fn message(&self) -> Vec<u8> {
+        let mut m = self.0.r_message();
+        m.extend_from_slice(Self::CONTEXT);
+        m
+    }
+}
+
+impl std::fmt::Display for NameNotDecodable {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(&String::from_utf8_lossy(&self.message()))
+    }
+}
+
+impl std::error::Error for NameNotDecodable {}
 
 /// Everything computed before any output is written.
 pub struct Prepared {
@@ -243,22 +267,20 @@ impl Prepared {
         let batch_frags = ((4usize << 20) / per_read).clamp(64, 1 << 20);
         let (tx, frags, quals, rp) = (&self.tx, &self.frags, &self.quals, &self.rp);
         let mr = &mut self.mr;
-        write_fastq(
+        let written = write_fastq(
             out,
             |emit| produce_batches(mr, tx, frags, quals, rp, batch_frags, emit),
             |b: &Batch, o1, o2| format_batch(b, tx, quals, rp, o1, o2),
-        )?;
-        // Upstream prints the replicate warning before it writes any read. Nothing else is
-        // printed meanwhile, so the MD5s it needs are computed in the background (see
-        // [`Md5Job`]) and the warning is printed once the reads are written: the same bytes.
-        let md5 = self.md5.finish()?;
-        let total_dup = count_replicate_expressed(&md5, &self.frags.n_fragments);
-        if total_dup > 0 {
-            eprintln!(
-                "Warning: there are {total_dup} transcripts that have replicate sequences and the wanted expression levels are non-zero. You may use scanFasta() to find their names."
-            );
-        }
-        let Prepared { tx, frags, quals, .. } = self;
+        );
+        // Upstream prints the replicate warning before it opens the output files or writes
+        // any read. Nothing else is printed meanwhile (an error is printed only when this
+        // returns), so the MD5s it needs are computed in the background (see [`Md5Job`])
+        // and the warning is printed now: the same bytes, in the same order.
+        let Prepared {
+            tx, frags, quals, md5, ..
+        } = self;
+        replicate_warning(md5, &frags.n_fragments)?;
+        written?;
         let Transcripts {
             names,
             lengths,
@@ -289,91 +311,43 @@ impl Prepared {
 }
 
 pub fn prepare(cfg: &SimConfig) -> Result<Prepared> {
-    // Rsubread validates expression levels first, but needs them in FASTA order; we
-    // load the FASTA (with scanFasta's checks) to match by ID.
-    let library_size = r_round_int(cfg.library_size, "library.size")?;
-    if library_size < 1 {
-        bail!("At least one read should be generated.");
+    // Errors are reported in the order R reaches them (Rsubread::simReads()):
+    //  1. the expression levels (here: reading the table, as the harness's read.delim()
+    //     does before simReads() runs; then negative or all-zero levels);
+    //  2. library.size, read.length, the fragment-length arguments;
+    //  3. scanFasta() (the FASTA checks, then type.convert() of the names);
+    //  4. the levels' match to the transcripts (simReads()'s length check);
+    //  5. strandSpecific; 6. the quality reference's path;
+    //  7. .simFragments() (as.integer() NA, NaN probabilities), .C()'s NA check;
+    //  8. the C code: the replicate warning, then the quality file's contents, then the
+    //     output files.
+    // The expression table is parsed while the FASTA loads; it is consulted early only
+    // when something fails before step 1 would have been reached.
+    let mut expr = ExpressionFile::start(&cfg.expression_file);
+    let (library_size, read_length) = check_arguments(cfg).map_err(|e| expr.r_first(e))?;
+    let mut tx = load_fasta(&cfg.transcript_file, cfg.simplify_transcript_names)
+        .and_then(|tx| {
+            if tx.names.is_empty() {
+                bail!("the FASTA file contains no transcripts");
+            }
+            check_names_survive_read_delim(&tx.names)?;
+            Ok(tx)
+        })
+        .map_err(|e| expr.r_first(e))?;
+    if let Some(e) = expr.level_error() {
+        return Err(e);
     }
-    if library_size > 100 * 1000 * 1000 {
-        bail!("The current version cannot generate more than 100 million reads/fragments in a single run");
-    }
-    let read_length = r_round_int(cfg.read_length, "read.length")?;
-    if !(1..=MAX_SIMULATION_READ_LEN as i32).contains(&read_length) {
-        bail!("The read length must be between 1 and 250.");
-    }
-    // R compares the values as given, then .simFragments() truncates them with as.integer().
-    let (fmin, fmax) = (cfg.fragment_length_min, cfg.fragment_length_max);
-    if fmin.is_nan() || fmax.is_nan() {
-        bail!("missing value where TRUE/FALSE needed (fragment.length.min/max)");
-    }
-    if fmin < read_length as f64 {
-        bail!("The minimum fragment length cannot be lower than the output read length.");
-    }
-    if fmin > fmax {
-        bail!("Maximum fragment length must be greater than or equal to the minimum fragment length.");
-    }
-    // as.integer() gives NA outside the int range, and .simFragments()'s
-    // seq.int(fragment.length.min, fragment.length.max) then stops R.
-    let r_as_integer = |x: f64, arg: &str, what: &str| -> Result<i32> {
-        if !(x > -2147483649.0 && x < 2147483648.0) {
-            bail!("'{arg}' must be a finite number ({what} = {x} is NA after as.integer() in R's .simFragments())");
-        }
-        Ok(x.trunc() as i32)
-    };
-    let fragment_length_min = r_as_integer(fmin, "from", "fragment.length.min")?;
-    let fragment_length_max = r_as_integer(fmax, "to", "fragment.length.max")?;
-    if !(cfg.fragment_length_mean >= 1.) {
-        bail!("Mean fragment length must be >= 1");
-    }
-    // strandSpecific %in% c(0, 1, 2)
-    let strand_specific = match cfg.strand_specific {
-        0.0 => 0,
-        1.0 => 1,
-        2.0 => 2,
-        _ => bail!("The value of strandSpecific must be 0, 1 or 2."),
-    };
-
-    // A regular expression file is parsed while the FASTA loads; its errors are reported at
-    // the point a sequential run would reach them. The thread is detached, so an earlier
-    // error is reported at once instead of waiting for the parse. Anything else (a FIFO, a
-    // terminal, a device) is read only after the FASTA checks, as before: reading it may
-    // never end, or wait for a writer.
-    let background = std::fs::metadata(&cfg.expression_file).is_ok_and(|m| m.is_file());
-    let parsed = background.then(|| {
-        let path = cfg.expression_file.clone();
-        std::thread::Builder::new()
-            .name("expression".into())
-            .spawn(move || parse_expression(&path))
-            .expect("spawn expression thread")
-    });
-    let expression = || match parsed {
-        Some(h) => h.join().map_err(|_| anyhow::anyhow!("expression parser panicked"))?,
-        None => parse_expression(&cfg.expression_file),
-    };
-    let mut tx = load_fasta(&cfg.transcript_file, cfg.simplify_transcript_names)?;
-    if tx.names.is_empty() {
-        bail!("the FASTA file contains no transcripts");
-    }
-    // The MD5s are needed only for the replicate warning, printed after the reads are
-    // written (see [`Prepared::write`]): start them now. The base classes are needed by the
-    // read generator: compute them while the fragments are drawn.
+    // The MD5s are needed only for the replicate warning (see [`replicate_warning`]):
+    // start them now. The base classes are needed by the read generator: compute them
+    // while the fragments are drawn.
     let md5 = Md5Job::start(&tx, cfg.threads);
-    let (quals, frags, mr, classes) = std::thread::scope(|sc| -> Result<_> {
+    let (qsrc, frags, mr, classes) = std::thread::scope(|sc| -> Result<_> {
         let tx = &tx;
         let classes = std::thread::Builder::new()
             .name("classes-all".into())
             .spawn_scoped(sc, move || classes_all(tx, cfg.threads))
             .expect("spawn classes thread");
-        let r = prepare_with_fasta(
-            cfg,
-            tx,
-            expression,
-            library_size,
-            read_length,
-            fragment_length_min,
-            fragment_length_max,
-        )?;
+        let r = prepare_with_fasta(cfg, tx, expr, library_size, read_length)?;
         let classes = classes
             .join()
             .map_err(|_| anyhow::anyhow!("base-class worker panicked"))?;
@@ -381,10 +355,20 @@ pub fn prepare(cfg: &SimConfig) -> Result<Prepared> {
     })?;
     tx.classes = classes;
     md5.set_expressed(frags.n_fragments.iter().map(|&n| n > 0).collect());
+    // Rsubread's C code prints the replicate warning while it loads the FASTA, before it
+    // reads the quality file; on success the warning is printed after the reads are
+    // written (nothing else is printed meanwhile), so the MD5s run in the background.
+    let quals = match load_quality_strings(qsrc, read_length as usize) {
+        Ok(q) => q,
+        Err(e) => {
+            replicate_warning(md5, &frags.n_fragments)?;
+            return Err(e);
+        }
+    };
     let rp = ReadParams {
         read_length: read_length as usize,
         paired_end: cfg.paired_end,
-        strand_specific,
+        strand_specific: strand_specific_of(cfg.strand_specific).expect("checked in prepare_with_fasta"),
         truth_in_read_names: cfg.truth_in_read_names,
     };
     Ok(Prepared {
@@ -397,28 +381,158 @@ pub fn prepare(cfg: &SimConfig) -> Result<Prepared> {
     })
 }
 
-/// The part of [`prepare`] that runs while the MD5s are computed: everything from the
-/// name checks to seeding `myrand`.
-fn prepare_with_fasta(
-    cfg: &SimConfig,
-    tx: &Transcripts,
-    expression: impl FnOnce() -> Result<ParsedExpression>,
-    library_size: i32,
-    read_length: i32,
-    fragment_length_min: i32,
-    fragment_length_max: i32,
-) -> Result<(Vec<Vec<u8>>, Fragments, MyRand)> {
-    check_names_survive_read_delim(&tx.names)?;
-    // Rsubread's reverse complement indexes its table with a (signed) char, which is
-    // undefined for bytes >= 0x80; single-end reads with strandSpecific = 1 are never
-    // reverse-complemented.
-    if !(!cfg.paired_end && cfg.strand_specific == 1.0) && !tx.seq.is_ascii() {
-        bail!(
-            "the FASTA sequences contain non-ASCII bytes; Rsubread's reverse complement is undefined for them; \
-             not supported (except single-end with strand-specific 1, which never reverses a read)"
+/// Prints Rsubread's warning about transcripts with replicate sequences that get reads.
+fn replicate_warning(md5: Md5Job, n_fragments: &[i32]) -> Result<()> {
+    let md5 = md5.finish()?;
+    let total_dup = count_replicate_expressed(&md5, n_fragments);
+    if total_dup > 0 {
+        eprintln!(
+            "Warning: there are {total_dup} transcripts that have replicate sequences and the wanted expression levels are non-zero. You may use scanFasta() to find their names."
         );
     }
-    let expr = match_expression(expression()?, tx)?;
+    Ok(())
+}
+
+/// `strandSpecific %in% c(0, 1, 2)`.
+fn strand_specific_of(x: f64) -> Option<i32> {
+    match x {
+        0.0 => Some(0),
+        1.0 => Some(1),
+        2.0 => Some(2),
+        _ => None,
+    }
+}
+
+/// simReads()'s checks of library.size, read.length and the fragment-length arguments,
+/// in its order. Returns the library size and read length as R rounds them.
+fn check_arguments(cfg: &SimConfig) -> Result<(i32, i32)> {
+    let library_size = r_round_int(cfg.library_size, "library.size")?;
+    if library_size < 1 {
+        bail!("At least one read should be generated.");
+    }
+    if library_size > 100 * 1000 * 1000 {
+        bail!("The current version cannot generate more than 100 million reads/fragments in a single run");
+    }
+    let read_length = r_round_int(cfg.read_length, "read.length")?;
+    if !(1..=MAX_SIMULATION_READ_LEN as i32).contains(&read_length) {
+        bail!("The read length must be between 1 and 250.");
+    }
+    // R compares the values as given; .simFragments() truncates them with as.integer().
+    let (fmin, fmax) = (cfg.fragment_length_min, cfg.fragment_length_max);
+    if fmin.is_nan() || fmax.is_nan() {
+        bail!("missing value where TRUE/FALSE needed (fragment.length.min/max)");
+    }
+    if fmin < read_length as f64 {
+        bail!("The minimum fragment length cannot be lower than the output read length.");
+    }
+    if fmin > fmax {
+        bail!("Maximum fragment length must be greater than or equal to the minimum fragment length.");
+    }
+    if !(cfg.fragment_length_mean >= 1.) {
+        bail!("Mean fragment length must be >= 1");
+    }
+    Ok((library_size, read_length))
+}
+
+/// The expression table, parsed in the background while the FASTA loads (a regular file
+/// only: anything else, such as a FIFO, is read only when needed, after the FASTA checks,
+/// because reading it may never end).
+struct ExpressionFile<'a> {
+    path: &'a Path,
+    handle: Option<std::thread::JoinHandle<Result<ParsedExpression>>>,
+    parsed: Option<Result<ParsedExpression>>,
+}
+
+impl<'a> ExpressionFile<'a> {
+    fn start(path: &'a Path) -> Self {
+        let handle = std::fs::metadata(path).is_ok_and(|m| m.is_file()).then(|| {
+            let p = path.to_path_buf();
+            std::thread::Builder::new()
+                .name("expression".into())
+                .spawn(move || parse_expression(&p))
+                .expect("spawn expression thread")
+        });
+        ExpressionFile {
+            path,
+            handle,
+            parsed: None,
+        }
+    }
+
+    fn join(&mut self) {
+        if self.parsed.is_none() {
+            self.parsed = Some(match self.handle.take() {
+                Some(h) => h
+                    .join()
+                    .unwrap_or_else(|_| Err(anyhow::anyhow!("expression parser panicked"))),
+                None => parse_expression(self.path),
+            });
+        }
+    }
+
+    /// The error R reports before any other: the table cannot be read, a value is not a
+    /// number, or the levels are negative or all zero. None if the table is fine.
+    /// Consulted only for a regular file (see the type's documentation).
+    fn level_error(&mut self) -> Option<anyhow::Error> {
+        if self.handle.is_none() && self.parsed.is_none() {
+            return None;
+        }
+        self.join();
+        let parsed = match self.parsed.take()? {
+            Ok(p) => p,
+            Err(e) => return Some(e),
+        };
+        let mut parsed = parsed;
+        // the parser stops at its first error, which it stores as a line
+        if let Some(i) = parsed.lines.iter().position(|l| matches!(l, ParsedLine::Error(_))) {
+            let ParsedLine::Error(e) = parsed.lines.swap_remove(i) else {
+                unreachable!()
+            };
+            return Some(e);
+        }
+        let values = || {
+            parsed.lines.iter().filter_map(|l| match l {
+                ParsedLine::Entry { value, .. } => Some(*value),
+                ParsedLine::Error(_) => None,
+            })
+        };
+        // min(x) < 0, then max(x) == 0 (an empty vector passes both in R)
+        let e = if values().any(|v| v < 0.) {
+            Some(anyhow::anyhow!("Negative expression values are not allowed."))
+        } else if values().next().is_some() && values().all(|v| v == 0.) {
+            Some(anyhow::anyhow!(
+                "The specified transcript expression levels are all zero."
+            ))
+        } else {
+            None
+        };
+        self.parsed = Some(Ok(parsed));
+        e
+    }
+
+    /// `e`, unless an expression-table error comes first in R.
+    fn r_first(&mut self, e: anyhow::Error) -> anyhow::Error {
+        self.level_error().unwrap_or(e)
+    }
+
+    fn take(mut self) -> Result<ParsedExpression> {
+        self.join();
+        self.parsed.take().expect("joined")
+    }
+}
+
+/// The part of [`prepare`] that runs while the MD5s and base classes are computed:
+/// matching the levels, the remaining argument checks, `.simFragments()` and seeding
+/// `myrand`. Returns the quality reference to read, the fragments and `myrand`.
+fn prepare_with_fasta<'c>(
+    cfg: &'c SimConfig,
+    tx: &Transcripts,
+    expression: ExpressionFile,
+    library_size: i32,
+    read_length: i32,
+) -> Result<(QualitySource<'c>, Fragments, MyRand)> {
+    let expr = match_expression(expression.take()?, tx)?;
+    // For a table that was not read in the background, R's first checks come here.
     let min_e = expr.iter().cloned().fold(f64::INFINITY, f64::min);
     let max_e = expr.iter().cloned().fold(f64::NEG_INFINITY, f64::max);
     if min_e < 0. {
@@ -426,6 +540,9 @@ fn prepare_with_fasta(
     }
     if max_e == 0. {
         bail!("The specified transcript expression levels are all zero.");
+    }
+    if strand_specific_of(cfg.strand_specific).is_none() {
+        bail!("The value of strandSpecific must be 0, 1 or 2.");
     }
 
     // R checks the quality reference's path (`.check_and_NormPath(mustWork = TRUE)`) before
@@ -449,6 +566,17 @@ fn prepare_with_fasta(
         QualitySource::None
     };
 
+    // .simFragments(): as.integer() gives NA outside the int range, and
+    // seq.int(fragment.length.min, fragment.length.max) then stops R.
+    let r_as_integer = |x: f64, arg: &str, what: &str| -> Result<i32> {
+        if !(x > -2147483649.0 && x < 2147483648.0) {
+            bail!("'{arg}' must be a finite number ({what} = {x} is NA after as.integer() in R's .simFragments())");
+        }
+        Ok(x.trunc() as i32)
+    };
+    let fragment_length_min = r_as_integer(cfg.fragment_length_min, "from", "fragment.length.min")?;
+    let fragment_length_max = r_as_integer(cfg.fragment_length_max, "to", "fragment.length.max")?;
+
     // --- the random stream, exactly as in R ---
     let mut rng = RRng::set_seed(cfg.seed);
     // scanFasta() -> gen_rnaseq_reads_main -> myrand_srand(0): 4 unif_rand() draws
@@ -469,6 +597,14 @@ fn prepare_with_fasta(
     };
     let frags = sim_fragments(&mut rng, &lengths, &expr, &fp)?;
     let mr = MyRand::srand_from_r(&mut rng);
-    let quals = load_quality_strings(qsrc, read_length as usize)?;
-    Ok((quals, frags, mr))
+    // Rsubread's reverse complement indexes its table with a (signed) char, which is
+    // undefined for bytes >= 0x80; single-end reads with strandSpecific = 1 are never
+    // reverse-complemented.
+    if !(!cfg.paired_end && cfg.strand_specific == 1.0) && !tx.seq.is_ascii() {
+        bail!(
+            "the FASTA sequences contain non-ASCII bytes; Rsubread's reverse complement is undefined for them; \
+             not supported (except single-end with strand-specific 1, which never reverses a read)"
+        );
+    }
+    Ok((qsrc, frags, mr))
 }

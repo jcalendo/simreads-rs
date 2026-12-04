@@ -16,6 +16,9 @@ pass=0; fail=0
 run() { if "$here/diff_sim.sh" "$O/sim" "$@"; then pass=$((pass+1)); else fail=$((fail+1)); fi; }
 F() { echo "fasta=$I/$1.fa expr=$I/$1.tsv"; }
 mangled="contains a quote, tab, carriage return or line break"
+# names that the expression table cannot hold either: simreads stops at the table first,
+# as R stops at the levels first (the reference harness's read.delim() is more lenient)
+mangled_tsv="$mangled|carriage return inside a line|more than two columns"
 assert="unsatisfied assertion in RsimReads.c|caught segfault"
 # scanFasta() mangles the table for these names; R then stops in .simFragments() or crashes
 garbled="$assert|NA in probability vector|no positive probabilities"
@@ -26,7 +29,7 @@ for pe in 0 1; do for ss in 0 1 2; do
   run "crlf_s_pe${pe}_ss$ss" $(F s_crlf) simplify=1 pe=$pe ss=$ss truth=$((ss % 2)) seed=$((100 + 3 * pe + ss)) lib=3000
 done; done
 run crlf_s_noerr $(F s_crlf) simplify=1 pe=1 err=0 truth=1 seed=110 lib=3000
-run crlf_plain   $(F crlf) seed=111 lib=1000 "rerr=$garbled" "serr=$mangled"
+run crlf_plain   $(F crlf) seed=111 lib=1000 "rerr=$garbled" "serr=$mangled_tsv"
 
 echo "== B. transcript names"
 run n_na_mid            $(F n_na_mid) seed=201 pe=1 truth=1 lib=3000
@@ -46,7 +49,7 @@ run n_int_latin1        $(F n_int_latin1) seed=214 lib=100 "rerr=invalid multiby
 run n_tf                $(F n_tf) seed=215 lib=100 "rerr=$assert" "serr=would read these transcript names as Logical"
 run n_int               $(F n_int) seed=216 lib=100 "rerr=$assert" "serr=would read these transcript names as Integer"
 run n_quote             $(F n_quote) seed=217 lib=100 "rerr=$garbled" "serr=$mangled"
-run n_tab               $(F n_tab) seed=218 lib=100 "rerr=$garbled" "serr=$mangled"
+run n_tab               $(F n_tab) seed=218 lib=100 "rerr=$garbled" "serr=$mangled_tsv"
 run n_newline           $(F n_newline) seed=219 lib=100 "rerr=$assert" "serr=$mangled"
 
 echo "== C. fragment lengths"
@@ -111,10 +114,40 @@ if [ -n "$G" ]; then
 fi
 # simreads' own defaults equal simReads()'s: only the required options, vs the defaults case
 "$here/diff_sim.sh" "$O/sim" defaults $(F frag) seed=612 > "$O/defaults.log"; cat "$O/defaults.log"
-"$bin" sim --transcript-file "$I/frag.fa" --expression-levels "$I/frag.tsv" --output-prefix "$O/sim/defaults.min" --seed 612 > /dev/null 2>&1
-if grep -q '^PASS' "$O/defaults.log" && cmp -s <(gunz "$O/sim/defaults.min_R1.fastq.gz") <(gunz "$O/sim/defaults.ref_R1.fastq.gz"); then
+rm -f "$O"/sim/defaults.min_R?.fastq.gz "$O/sim/defaults.min.counts.tsv"
+"$bin" sim --transcript-file "$I/frag.fa" --expression-levels "$I/frag.tsv" --output-prefix "$O/sim/defaults.min" --seed 612 \
+  > "$O/sim/defaults.min.counts.tsv" 2> "$O/sim/defaults.min.log"; dst=$?
+if [ $dst -eq 0 ] && grep -q '^PASS' "$O/defaults.log" && [ ! -e "$O/sim/defaults.min_R2.fastq.gz" ] \
+   && cmp -s "$O/sim/defaults.min.counts.tsv" "$O/sim/defaults.ref.counts.tsv" \
+   && cmp -s <(gunz "$O/sim/defaults.min_R1.fastq.gz") <(gunz "$O/sim/defaults.ref_R1.fastq.gz"); then
   echo "PASS  defaults_minimal  (only the required options give R's defaults)"; pass=$((pass+1))
 else echo "FAIL  defaults_minimal"; fail=$((fail+1)); fi
+
+echo "== H. error order (two problems: the one R reaches first must be reported)"
+mf="Mean fragment length must be >= 1"; ssm="strandSpecific must be 0, 1 or 2"; zero="expression levels are all zero"
+run ord_maxna_mean   $(F frag) seed=801 max=3e9 mean=0.5 lib=100 "rerr=$mf" "serr=$mf"
+run ord_maxna_ss     $(F frag) seed=802 max=3e9 ss=3 lib=100 "rerr=$ssm" "serr=$ssm"
+run ord_maxna_qpath  $(F frag) seed=803 max=3e9 qref=$I/missing.txt lib=100 "rerr=No such file|does not exist" "serr=cannot open reference quality file"
+run ord_maxna_rl150  $(F frag) seed=804 max=3e9 rl=150 min=150 lib=100 "rerr=neither 100-bp nor 75-bp" "serr=neither 100-bp nor 75-bp"
+run ord_zero_lib0    fasta=$I/frag.fa expr=$I/frag_zero.tsv seed=805 lib=0 "rerr=$zero" "serr=$zero"
+run ord_neg_rl0      fasta=$I/frag.fa expr=$I/frag_neg.tsv seed=806 rl=0 "rerr=Negative expression values" "serr=Negative expression values"
+run ord_zero_dupname fasta=$I/dupname.fa expr=$I/frag_zero.tsv seed=807 lib=100 "rerr=$zero" "serr=$zero"
+run ord_dupname_ss   fasta=$I/dupname.fa expr=$I/dupname.tsv seed=808 ss=3 lib=100 "rerr=duplicate sequence name" "serr=duplicate sequence name"
+run ord_latin1_ss    $(F n_latin1_first) seed=809 ss=3 lib=100 "rerr=invalid multibyte string" "serr=invalid multibyte string"
+run ord_ss_qpath     $(F frag) seed=810 ss=3 qref=$I/missing.txt lib=100 "rerr=$ssm" "serr=$ssm"
+# the replicate-sequence warning comes before the quality file's errors (both lines must appear)
+run ord_dupseq_q_warn $(F dupseq) seed=811 qref=$I/q_rl75_bom.txt lib=500 "rerr=there are 1 transcripts that have replicate" "serr=there are 1 transcripts that have replicate"
+run ord_dupseq_q_err  $(F dupseq) seed=811 qref=$I/q_rl75_bom.txt lib=500 $(qlen 75)
+run ord_dupseq_ok     $(F dupseq) seed=812 lib=3000 pe=1 truth=1
+run q_directory       $(F frag) seed=813 qref=$I lib=2000 pe=1
+# R's "invalid multibyte string" message, byte for byte (its byte budget and partial characters)
+for c in n_latin1_long n_latin1_budget; do
+  run "msg_$c" $(F $c) seed=814 lib=100 "rerr=invalid multibyte string" "serr=invalid multibyte string"
+  # byte-wise (LC_ALL=C): the messages hold bytes that are not UTF-8
+  r=$(LC_ALL=C grep -a -o "invalid multibyte string at '.*'" "$O/sim/msg_$c.ref.log" | head -1)
+  if [ -n "$r" ] && LC_ALL=C grep -aqF -- "$r" "$O/sim/msg_$c.rs.log"; then echo "PASS  msg_bytes_$c  (same message bytes)"; pass=$((pass+1))
+  else echo "FAIL  msg_bytes_$c  (R '$r', simreads '$(head -c 200 "$O/sim/msg_$c.rs.log")')"; fail=$((fail+1)); fi
+done
 
 echo "== G. gzip containers"
 for f in gz_stored gz_sync gz_full gz_empty_first gz_empty_mid gz_empty_last gz_split_midline gz_header; do
