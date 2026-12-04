@@ -937,6 +937,7 @@ mod tests {
             let n_tx = 1 + rnd(12) as usize;
             let mut t = Transcripts {
                 names: vec![],
+                index: Default::default(),
                 offsets: vec![],
                 lengths: vec![],
                 classes: vec![],

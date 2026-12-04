@@ -13,7 +13,6 @@ use crate::rmath::rng::RRng;
 use crate::rmath::strtod::r_numeric_field;
 use crate::rmath::typecvt::{RType, type_convert};
 use anyhow::{Context, Result, bail};
-use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 
 pub static QUAL_75: &[u8] = include_bytes!("../assets/qualf/ref-quality-strings-20k-75bp-ERR1_59-SRR3649332.txt");
@@ -153,7 +152,7 @@ pub fn parse_expression(path: &Path) -> Result<ParsedExpression> {
 
 /// The part of [`read_expression`] that matches the parsed lines to the transcripts.
 pub fn match_expression(parsed: ParsedExpression, tx: &Transcripts) -> Result<Vec<f64>> {
-    let index: HashMap<&[u8], usize> = tx.names.iter().enumerate().map(|(i, n)| (n.as_slice(), i)).collect();
+    let index = &tx.index;
     let mut expr: Vec<Option<f64>> = vec![None; tx.names.len()];
     for line in parsed.lines {
         let (lineno, id, v) = match line {

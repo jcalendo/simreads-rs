@@ -120,6 +120,26 @@ impl AutozipReader {
             Kind::Gz(gz) => gz.gets(buf_size, out),
         }
     }
+
+    /// [`AutozipReader::gets`], but the line is handed to `f` together with the return
+    /// value and whether it may contain a NUL byte. When a gzip line lies inside one
+    /// decompressed segment it is passed without copying (and, if the segment has no NUL
+    /// byte, marked NUL-free); otherwise it is read into `scratch` first. `f` sees exactly
+    /// the bytes `gets` would have written.
+    pub fn gets_with<R>(
+        &mut self,
+        buf_size: usize,
+        scratch: &mut Vec<u8>,
+        f: impl FnOnce(&[u8], usize, bool) -> Result<R>,
+    ) -> Result<R> {
+        if let Kind::Gz(gz) = &mut self.kind
+            && let Some((s, e, nul)) = gz.fast_line(buf_size)
+        {
+            return f(&gz.seg[s..e], e - s, nul);
+        }
+        let r = self.gets(buf_size, scratch)?;
+        f(scratch, r, true)
+    }
 }
 
 /// `SEEKGZ_BINBUFF_SIZE`: compressed input is read in up to 1 MiB at a time.
@@ -143,8 +163,11 @@ const MIN_SEGMENT: usize = 10000;
 /// reproduced here exactly.
 pub struct SeekGz {
     segs: std::sync::mpsc::Receiver<Result<Segment>>,
+    /// Used segment buffers go back to the inflater thread, which refills them.
+    recycle: std::sync::mpsc::Sender<(Vec<u8>, Vec<u32>)>,
     seg: Vec<u8>,
     seg_lbs: Vec<u32>,
+    seg_has_nul: bool,
     seg_ptr: usize,
     /// Index of the first entry of `seg_lbs` that is >= `seg_ptr` (a forward-only cursor).
     lb_cur: usize,
@@ -152,8 +175,13 @@ pub struct SeekGz {
     done: bool,
 }
 
-/// One decompressed segment and the positions of its `\n` bytes.
-type Segment = (Vec<u8>, Vec<u32>);
+/// One decompressed segment, the positions of its `\n` bytes, and whether it contains a
+/// NUL byte (so that callers can skip their per-line NUL check).
+struct Segment {
+    data: Vec<u8>,
+    lbs: Vec<u32>,
+    has_nul: bool,
+}
 
 /// The decompressing side of [`SeekGz`]. It runs in its own thread, so
 /// decompression overlaps with parsing; the segments it produces do not depend
@@ -184,9 +212,10 @@ impl SeekGz {
     fn open(src: Box<dyn Read + Send>) -> Result<Self> {
         let mut inf = Inflater::open(src)?;
         let (tx, rx) = std::sync::mpsc::sync_channel::<Result<Segment>>(8);
+        let (recycle, recycled) = std::sync::mpsc::channel::<(Vec<u8>, Vec<u32>)>();
         std::thread::Builder::new().name("inflate".into()).spawn(move || {
             loop {
-                let r = inf.load_segment();
+                let r = inf.load_segment(recycled.try_recv().ok());
                 let end = !matches!(r, Ok(Some(_)));
                 let msg = match r {
                     Ok(Some(seg)) => Ok(seg),
@@ -200,8 +229,10 @@ impl SeekGz {
         })?;
         Ok(SeekGz {
             segs: rx,
+            recycle,
             seg: Vec::new(),
             seg_lbs: Vec::new(),
+            seg_has_nul: true,
             seg_ptr: 0,
             lb_cur: 0,
             has_seg: false,
@@ -216,9 +247,15 @@ impl SeekGz {
             return Ok(false);
         }
         match self.segs.recv() {
-            Ok(Ok((seg, lbs))) => {
-                self.seg = seg;
-                self.seg_lbs = lbs;
+            Ok(Ok(seg)) => {
+                let old = (
+                    std::mem::replace(&mut self.seg, seg.data),
+                    std::mem::replace(&mut self.seg_lbs, seg.lbs),
+                );
+                if old.0.capacity() > 0 {
+                    let _ = self.recycle.send(old); // the inflater may have finished
+                }
+                self.seg_has_nul = seg.has_nul;
                 self.seg_ptr = 0;
                 self.lb_cur = 0;
                 self.has_seg = true;
@@ -342,8 +379,10 @@ impl Inflater {
     }
 
     /// `seekgz_load_1_block`: decompresses the next segment. Returns None at end of data.
-    fn load_segment(&mut self) -> Result<Option<Segment>> {
-        let mut seg: Vec<u8> = Vec::with_capacity(1 << 18);
+    fn load_segment(&mut self, reuse: Option<(Vec<u8>, Vec<u32>)>) -> Result<Option<Segment>> {
+        let (mut seg, mut lbs) = reuse.unwrap_or_else(|| (Vec::with_capacity(1 << 18), Vec::new()));
+        seg.clear();
+        lbs.clear();
         if self.in_len < 1 && self.feof {
             return Ok(None);
         }
@@ -401,12 +440,48 @@ impl Inflater {
             return Ok(None);
         }
         // seekgz_find_linebreaks
-        let lbs: Vec<u32> = memchr::memchr_iter(b'\n', &seg).map(|i| i as u32).collect();
-        Ok(Some((seg, lbs)))
+        lbs.extend(memchr::memchr_iter(b'\n', &seg).map(|i| i as u32));
+        let has_nul = memchr::memchr(0, &seg).is_some();
+        Ok(Some(Segment {
+            data: seg,
+            lbs,
+            has_nul,
+        }))
     }
 }
 
 impl SeekGz {
+    /// The fast case of [`SeekGz::gets`]: the current line is not empty, ends inside the
+    /// current segment and fits in `buf_len` bytes. Then `gets` would copy exactly these
+    /// bytes and return their number; this consumes them the same way and returns their
+    /// range in `self.seg` (and whether the segment has a NUL byte) instead. Otherwise it
+    /// consumes nothing and returns None.
+    fn fast_line(&mut self, buf_len: usize) -> Option<(usize, usize, bool)> {
+        if !self.has_seg {
+            return None;
+        }
+        let ptr = self.seg_ptr;
+        if self.seg[ptr] == b'\n' {
+            return None;
+        }
+        let lbs = &self.seg_lbs;
+        while self.lb_cur < lbs.len() && (lbs[self.lb_cur] as usize) < ptr {
+            self.lb_cur += 1;
+        }
+        if self.lb_cur == lbs.len() {
+            return None;
+        }
+        let consumed = lbs[self.lb_cur] as usize - ptr + 1;
+        if consumed > buf_len {
+            return None;
+        }
+        self.seg_ptr += consumed;
+        if self.seg_ptr >= self.seg.len() {
+            self.has_seg = false;
+        }
+        Some((ptr, ptr + consumed, self.seg_has_nul))
+    }
+
     /// `seekgz_gets(fp, buf, buf_len)`, bug included.
     fn gets(&mut self, buf_len: usize, out: &mut Vec<u8>) -> Result<usize> {
         let mut written = 0usize;

@@ -2,7 +2,7 @@
 # A/B timing of two simreads binaries on the perf.sh cases, runs interleaved (A B A B ...)
 # so that thermal or background drift affects both alike. No R needed.
 # Usage: perf_ab.sh OUTDIR N BINARY_A BINARY_B [CASE...]
-# CASE is one of yeast_1M_pe gencode_10M_pe gencode_10M_nc gencode_1M_t1l1 scan_gencode
+# CASE is one of yeast_1M_pe gencode_10M_pe gencode_10M_nc gencode_1M_nc gencode_1M_t1l1 scan_gencode
 # (default: all). Prints per case: median wall seconds of A and B, B/A, and all runs.
 # Needs bench-data/ (GENCODE v50, yeast R64-1-1) and GNU time (gtime on macOS).
 set -u
@@ -21,6 +21,7 @@ args() { # CASE -> the arguments after the binary
     yeast_1M_pe) echo "${S[*]} --transcript-file $Y --expression-levels $O/y.tsv --library-size 1e6" ;;
     gencode_10M_pe) echo "${S[*]} --transcript-file $G --expression-levels $O/g.tsv --library-size 1e7" ;;
     gencode_10M_nc) echo "${S[*]} --transcript-file $G --expression-levels $O/g.tsv --library-size 1e7 --no-compress" ;;
+    gencode_1M_nc) echo "${S[*]} --transcript-file $G --expression-levels $O/g.tsv --library-size 1e6 --no-compress" ;;
     gencode_1M_t1l1) echo "${S[*]} --transcript-file $G --expression-levels $O/g.tsv --library-size 1e6 --threads 1 --compression-level 1" ;;
     scan_gencode) echo "scan --quiet -o $O/scan.tsv $G" ;;
     *) echo "unknown case $1" >&2; exit 2 ;;

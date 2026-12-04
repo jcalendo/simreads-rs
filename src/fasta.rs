@@ -10,7 +10,6 @@ use crate::cio::{AutozipReader, check_no_nul};
 use anyhow::{Result, bail};
 use md5::{Digest, Md5};
 use rustc_hash::{FxHashMap, FxHashSet};
-use std::collections::HashMap;
 use std::io::Write;
 use std::path::Path;
 use std::sync::{Arc, OnceLock};
@@ -187,40 +186,49 @@ fn scan_lines(
         seq(rows, None);
         Ok(())
     }
+    let mut upper = Vec::with_capacity(LINE_WIDTH);
     loop {
-        let r = rd.gets(LINE_WIDTH - 1, &mut line)?;
-        if r < 1 {
+        let done = rd.gets_with(LINE_WIDTH - 1, &mut line, |line, r, may_nul| -> Result<bool> {
+            if r < 1 {
+                return Ok(true);
+            }
+            if may_nul {
+                check_no_nul(line, "the FASTA file")?;
+            }
+            if r >= LINE_WIDTH - 1 || line[r - 1] != b'\n' {
+                return Err(line_width_error());
+            }
+            if line[0] == b'>' {
+                if let Some(name) = seq_name.take() {
+                    finish(rows, name, seq_len, &mut seq)?;
+                    seq_len = 0;
+                }
+                let name = header_name(line, simplify).to_vec();
+                if names.contains_key(&name) {
+                    bail!(
+                        "Error: duplicate sequence name was found : '{}'.",
+                        String::from_utf8_lossy(&name)
+                    );
+                }
+                names.insert(name.clone(), ());
+                seq_name = Some(name);
+            } else {
+                // Sequence line. Note: upstream does this even before the first header; those
+                // bytes then count towards the first transcript's length (seq_len is not reset
+                // at the first header) but not its MD5 (the MD5 context is reset at every
+                // header). Reproduced.
+                if seq_name.is_some() {
+                    upper.clear();
+                    upper.extend_from_slice(&line[..r - 1]);
+                    upper.make_ascii_uppercase();
+                    seq(rows, Some(&upper));
+                }
+                seq_len += (r - 1) as i64;
+            }
+            Ok(false)
+        })?;
+        if done {
             break;
-        }
-        check_no_nul(&line, "the FASTA file")?;
-        if r >= LINE_WIDTH - 1 || line[r - 1] != b'\n' {
-            return Err(line_width_error());
-        }
-        if line[0] == b'>' {
-            if let Some(name) = seq_name.take() {
-                finish(rows, name, seq_len, &mut seq)?;
-                seq_len = 0;
-            }
-            let name = header_name(&line, simplify).to_vec();
-            if names.contains_key(&name) {
-                bail!(
-                    "Error: duplicate sequence name was found : '{}'.",
-                    String::from_utf8_lossy(&name)
-                );
-            }
-            names.insert(name.clone(), ());
-            seq_name = Some(name);
-        } else {
-            // Sequence line. Note: upstream does this even before the first header; those
-            // bytes then count towards the first transcript's length (seq_len is not reset
-            // at the first header) but not its MD5 (the MD5 context is reset at every
-            // header). Reproduced.
-            let body = &mut line[..r - 1];
-            body.make_ascii_uppercase();
-            if seq_name.is_some() {
-                seq(rows, Some(body));
-            }
-            seq_len += (r - 1) as i64;
         }
     }
     if let Some(name) = seq_name.take() {
@@ -264,6 +272,9 @@ pub fn write_summary<W: Write>(rows: &[SummaryRow], out: &mut W) -> Result<usize
 /// concatenated in one buffer.
 pub struct Transcripts {
     pub names: Vec<Vec<u8>>,
+    /// Name -> index in `names` (built while loading, for the duplicate check and the
+    /// expression-file lookup).
+    pub index: FxHashMap<Vec<u8>, usize>,
     pub offsets: Vec<usize>,
     pub lengths: Vec<usize>,
     /// Per transcript, [`FWD_CLEAN`] | [`REV_CLEAN`] bits (see [`classes_all`]); empty until computed.
@@ -310,6 +321,7 @@ pub fn load_fasta(path: &Path, simplify: bool) -> Result<Transcripts> {
         AutozipReader::open(path).map_err(|_| anyhow::anyhow!("Error: cannot open the fasta file as input"))?;
     let mut t = Transcripts {
         names: vec![],
+        index: FxHashMap::default(),
         offsets: vec![],
         lengths: vec![],
         classes: vec![],
@@ -325,7 +337,6 @@ pub fn load_fasta(path: &Path, simplify: bool) -> Result<Transcripts> {
         };
         let _ = t.seq_mut().try_reserve(usize::try_from(est).unwrap_or(usize::MAX / 2));
     }
-    let mut names: HashMap<Vec<u8>, ()> = HashMap::new();
     let mut open = false;
     let mut line = Vec::with_capacity(LINE_WIDTH);
     let close = |t: &mut Transcripts| -> Result<()> {
@@ -340,11 +351,13 @@ pub fn load_fasta(path: &Path, simplify: bool) -> Result<Transcripts> {
         Ok(())
     };
     loop {
-        let r = rd.gets(LINE_WIDTH - 1, &mut line)?;
+        let done = rd.gets_with(LINE_WIDTH - 1, &mut line, |line, r, may_nul| -> Result<bool> {
         if r < 1 {
-            break;
+            return Ok(true);
         }
-        check_no_nul(&line, "the FASTA file")?;
+        if may_nul {
+            check_no_nul(line, "the FASTA file")?;
+        }
         if r >= LINE_WIDTH - 1 || line[r - 1] != b'\n' {
             return Err(line_width_error());
         }
@@ -352,19 +365,19 @@ pub fn load_fasta(path: &Path, simplify: bool) -> Result<Transcripts> {
             if open {
                 close(&mut t)?;
             }
-            let name = header_name(&line, simplify).to_vec();
+            let name = header_name(line, simplify).to_vec();
             if name.is_empty() {
                 bail!(
                     "Error: Every transcript needs a name. (A header with an empty name makes Rsubread's simReads() behave undefinedly; not supported.)"
                 );
             }
-            if names.contains_key(&name) {
+            if t.index.contains_key(&name) {
                 bail!(
                     "Error: duplicate sequence name was found : '{}'.",
                     String::from_utf8_lossy(&name)
                 );
             }
-            names.insert(name.clone(), ());
+            t.index.insert(name.clone(), t.names.len());
             t.names.push(name);
             t.offsets.push(t.seq.len());
             t.lengths.push(0);
@@ -375,9 +388,15 @@ pub fn load_fasta(path: &Path, simplify: bool) -> Result<Transcripts> {
                     "Error: The fasta file did not start correctly! (Data before the first '>' header makes Rsubread's simReads() behave undefinedly; not supported.)"
                 );
             }
-            let body = &mut line[..r - 1];
-            body.make_ascii_uppercase();
-            t.seq_mut().extend_from_slice(body);
+            let seq = t.seq_mut();
+            let at = seq.len();
+            seq.extend_from_slice(&line[..r - 1]);
+            seq[at..].make_ascii_uppercase();
+        }
+        Ok(false)
+        })?;
+        if done {
+            break;
         }
     }
     if open {
