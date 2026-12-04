@@ -48,8 +48,9 @@ are identical to 2.28.0's (only the version number changed).
 cargo install --path .
 ```
 
-This needs Rust 1.88 or later. Floating-point fidelity relies on glibc's libm,
-so x86_64 Linux with glibc is the only validated platform.
+This needs Rust 1.88 or later. Floating-point fidelity relies on the system's
+libm, so only the validated platforms are covered: x86_64 Linux with glibc 2.39
+and x86_64 macOS 15, which give identical reads (docs/VALIDATION.md §6).
 
 ## Usage
 

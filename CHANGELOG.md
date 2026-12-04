@@ -61,6 +61,16 @@ the pinned Rsubread version.
 - `--seed -2147483648` is refused. It is R's integer `NA`, and `set.seed()`
   refuses it; `simreads` used to accept it.
 
+### Validation notes (2026-12-04)
+
+- Re-validated on Linux x86_64 (glibc 2.39) at `c25d969`, covering the performance
+  work and the expanded suites, which had been checked against R only on macOS. All
+  suites pass (docs/VALIDATION.md §6). Linux and macOS produce byte-identical reads
+  for all 82 simulations both ran; the golden manifest is
+  `tests/validation/golden/linux-x86_64-2026-12-04.tsv`.
+- Rsubread writes **no** FASTQ files (not empty ones) for a gzipped or wrong-length
+  quality reference, on Linux as on macOS. docs/FIDELITY.md §4 is corrected.
+
 ### Validation notes (2026-12-03)
 
 - Validated on macOS 15 x86_64 against R 4.6.2 and Rsubread 2.28.0 on the

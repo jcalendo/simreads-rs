@@ -22,7 +22,9 @@ Rsubread 2.29.0 (git `73e65a8`) is also covered: `git diff ee4f9a7 73e65a8`
 changes only the version in `DESCRIPTION`, so every source file used here is
 identical to 2.28.0. The validation was not re-run against a 2.29.0 build.
 
-Validation was last run in full on 2026-12-02.
+Validation was last run in full on 2026-12-04, on the Linux platform above,
+at commit `c25d969` (see "Linux x86_64 re-run" below). The first full run
+was on 2026-12-02.
 
 A second, independent platform was validated on 2026-12-03 (see
 "macOS x86_64 run" below):
@@ -166,8 +168,8 @@ with no difference.
 
 Everything above was repeated on macOS with the versions in the second table
 under "Reference versions". Both R and `simreads` use Apple's libm, so this
-compares R and `simreads` on the same platform. It does not show that macOS
-output equals Linux output. The decompressed-output MD5s of every case are
+compares R and `simreads` on the same platform. On its own it does not show
+that macOS output equals Linux output; §6 compares the two. The decompressed-output MD5s of every case are
 committed in `tests/validation/golden/macos-x86_64-2026-12-03.tsv` (written by
 `tests/validation/manifest.py`) so that a Linux run can be diffed against
 them.
@@ -207,19 +209,98 @@ Found and fixed during this run:
 * **CI.** `bgzip` was used before the `tabix` package that provides it was
   installed.
 
-Observed and not yet resolved: for a gzipped or wrong-length quality
-reference, Rsubread on macOS writes **no** FASTQ files. FIDELITY.md §4 says
-empty FASTQ files are created. Both behaviours count as an error in the
-harness. Recheck on Linux.
+Observed here: for a gzipped or wrong-length quality reference, Rsubread
+on macOS writes **no** FASTQ files, while FIDELITY.md §4 said that empty
+FASTQ files are created. Rechecked on Linux in §6: Linux behaves the same as
+macOS, and FIDELITY.md is corrected.
 
 The longest quality reference Rsubread can read is 248 bp: `fgets(buf, 250)`
 returns at most 249 bytes, including the newline. Read lengths 249 and 250
 therefore work only with `--no-sequencing-error`. `simreads` behaves the same.
 
+### 6. Linux x86_64 re-run (2026-12-04)
+
+Everything changed after the first Linux run (commit `d589f22`) had been
+checked against R only on macOS: the performance commits, the change of
+default compression level to 5, and the test expansion in `c25d969`
+(named-error rule, grid 72 → 120, 180 more `dgamma` pairs, `run_datasets.sh`).
+All suites were repeated on the Linux platform in the first table under
+"Reference versions" (Intel Core i7-1360P, 16 threads), at commit `c25d969`.
+The decompressed-output MD5s are in
+`tests/validation/golden/linux-x86_64-2026-12-04.tsv`.
+
+| Suite | Result |
+|---|---|
+| `cargo test --release` (R references regenerated on this machine; includes the x87 hardware cross-check) | 21/21 pass (18 on macOS; the performance commits added 3 unit tests) |
+| Edge-case FASTA scans | 54/54 pass |
+| Gzip corpus with empty lines | 240/240 pass; both error in 164, as on 2026-12-02 and on macOS |
+| Simulation grid | 120/120 pass, 33 of them named both-error cases |
+| Real data: 4 scans and 10 sims | 14/14 pass |
+| Yeast-scale datasets (`run_datasets.sh`) | 11/11 pass |
+| Extra checks (`run_extras.sh`), including thread counts 1–64 and levels 1/5/6/9/uncompressed against R | 35/35 pass (the log has a 36th PASS line: the R reference run for the thread/level checks, which the script does not count) |
+| Real quality references (`run_qualf.sh`) | 6/6 pass |
+| `golden.sh` against `d589f22` (no R): 86 cases, decompressed R1/R2, stdout, stderr, exit status | 86/86 identical |
+
+Real-data times (wall clock, including R's start-up; the machine was otherwise
+idle):
+
+| Case | Reads | R | simreads |
+|---|---|---|---|
+| yeast SE, ss=0 | 1M | 11.6 s | 0.5 s |
+| yeast PE, ss=1, truth names | 1M | 23.4 s | 1.1 s |
+| yeast PE, ss=2, 100 bp | 1M | 28.3 s | 1.3 s |
+| yeast SE, no errors, truth names | 0.5M | 4.3 s | 0.2 s |
+| yeast PE, 50 bp, fragments 50–800 | 0.5M | 5.2 s | 0.2 s |
+| GENCODE PE, ss=0, truth names | 1M | 52.2 s | 2.8 s |
+| GENCODE SE, ss=2 | 1M | 40.3 s | 2.2 s |
+| GENCODE full names, PE, ss=1, 100 bp, seed −3 | 1M | 64.7 s | 3.7 s |
+| GENCODE PE | 10M | 253.4 s | 10.8 s |
+
+As on 2026-12-02, R crashes (segmentation fault after an assertion in
+`RsimReads.c`) on the yeast file with full names, and `simreads` refuses it.
+
+**Linux output equals macOS output.** Every output row of the macOS manifest
+is also in the Linux manifest, unchanged: 82 simulations (including GENCODE
+10M pairs, and the R-compared reference run that each thread/level check must
+match on its own platform; those checks are not manifest rows), 199 cases where
+both fail, 115 scans, 39 scan tables and the two input FASTA hashes. So on
+x86_64, glibc 2.39 and Apple's libm give byte-identical reads for every case
+both platforms ran. The Linux manifest has 65 more rows (the 48 grid cases,
+11 datasets and 6 quality-reference cases added after the macOS manifest was
+written). To repeat the comparison:
+`diff <(grep -v '^#' tests/validation/golden/macos-x86_64-2026-12-03.tsv) <(grep -v '^#' tests/validation/golden/linux-x86_64-2026-12-04.tsv)`,
+which shows only those additions and the R reference rows below.
+
+**R's reference files differ between the platforms.** Five of the eleven
+files written by `ref_rmath.R` have different hashes on Linux and macOS:
+`dgamma.txt`, `sample.txt`, `strtod_in.txt`, `strtod_out.txt` and `vec.txt`.
+This is not the 180 new `dgamma` pairs: the `d589f22` version of the script,
+run on Linux, gives the same five differences. `strtod_out.txt` holds R's
+parse of `strtod_in.txt`, so it differs because its input differs. The likely
+cause is the platform's libm and C library (`exp`, `10^x`, `dgamma`,
+`sprintf("%e")`, `format()` in those sections), but this is not confirmed:
+`rbinom.txt` and `rmultinom.txt` also go through libm and are identical, and
+the compiler (clang on macOS, GCC on Linux) may matter too. The macOS files
+were not kept, so the differing values were not located one by one. The other
+six files (`unif`, `rbinom`, `rmultinom`, `typecvt`, `numfield`, `frag`) are
+identical. `cargo test` passes against each platform's own files, so
+`simreads` matches R on both. Whatever the cause, it did not reach any
+simulated read in this run.
+
+**Gzipped or wrong-length quality reference (the open item from §5).**
+Checked by hand on Linux with `basic.fa`, 500 pairs, 50 bp: for `q50.txt.gz`
+and for 49-byte strings, `simReads()` prints the C message, raises no R
+error, returns the 12-row table and creates **no** FASTQ files. A valid
+50-byte file in the same session writes 2 × 1,000 reads, identical to
+`simreads`. So Linux behaves as macOS, and FIDELITY.md §4 was wrong to say
+that empty files are created; it is corrected. `simreads` exits with status
+1 and also creates no files.
+
 ## Where validation is thin (known gaps)
 
 * **Platform.** Tested on x86_64 Linux with glibc 2.39 and on x86_64 macOS 15
-  with Apple libm, each against R on the same machine. Not tested: arm64,
+  with Apple libm, each against R on the same machine. The two platforms
+  gave byte-identical reads for all 82 simulations they share (§6). Not tested: arm64,
   Windows, other glibc versions and musl. `simreads` calls the system's
   `exp`, `log`, `pow`, `lgamma` etc. as R does, so another libm, `long double`
   format or compiler could change results. See "Cross-platform gaps" below.
@@ -328,28 +409,35 @@ Rsubread maintainers.
    lines of a gzipped FASTA then merge into one.
 2. A gzipped quality reference is never read: `autozip_open` returns 1 for
    gzip input, and `load_rand_quality_strings` treats that as failure.
-   `simReads()` then writes empty FASTQ files without an R error.
-3. Quality strings of the wrong length also give empty FASTQ files without an
-   R error.
+   `simReads()` then returns its table without an R error, and no FASTQ
+   files are written.
+3. Quality strings of the wrong length have the same effect: no R error and
+   no FASTQ files.
 
 ## How to reproduce
 
 ```sh
 cargo build --release
+mkdir -p out
 Rscript tests/validation/ref_rmath.R tests/data/rmath
 Rscript tests/validation/ref_frag.R tests/data/rmath
 cargo test --release
 python3 tests/validation/make_edge_fastas.py tests/data/edge
-tests/validation/diff_scan.sh out/scan tests/data/edge/*.fa*
+tests/validation/diff_scan.sh out/scan tests/data/edge/*.fa* > out/scan-edge.log
 python3 tests/validation/make_gz_blank_fastas.py out/gzblank
-tests/validation/diff_scan.sh out/gzb out/gzblank/*.fa.gz
-tests/validation/run_sim_grid.sh out/grid
-tests/validation/run_real.sh out/real gencode.v50.transcripts.fa.gz Saccharomyces_cerevisiae.R64-1-1.cdna.all.fa.gz
-tests/validation/run_extras.sh out/extras Saccharomyces_cerevisiae.R64-1-1.cdna.all.fa.gz
-tests/validation/run_qualf.sh out/qualf Saccharomyces_cerevisiae.R64-1-1.cdna.all.fa.gz
-tests/validation/run_datasets.sh out/datasets Saccharomyces_cerevisiae.R64-1-1.cdna.all.fa.gz gencode.v50.transcripts.fa.gz
+tests/validation/diff_scan.sh out/gzb out/gzblank/*.fa.gz > out/gzblank.log
+tests/validation/run_sim_grid.sh out/grid > out/grid.log
+tests/validation/run_real.sh out/real bench-data/gencode.v50.transcripts.fa.gz bench-data/Saccharomyces_cerevisiae.R64-1-1.cdna.all.fa.gz > out/real.log
+tests/validation/run_extras.sh out/extras bench-data/Saccharomyces_cerevisiae.R64-1-1.cdna.all.fa.gz > out/extras.log
+tests/validation/run_qualf.sh out/qualf bench-data/Saccharomyces_cerevisiae.R64-1-1.cdna.all.fa.gz > out/qualf.log
+tests/validation/run_datasets.sh out/datasets bench-data/Saccharomyces_cerevisiae.R64-1-1.cdna.all.fa.gz bench-data/gencode.v50.transcripts.fa.gz > out/datasets.log
 python3 -I tests/validation/manifest.py out > golden-manifest.tsv
 ```
+
+`manifest.py` reads the `*.log` files and the scan tables in `out/scan` and
+`out/*/scan`, and hashes the input FASTAs in `bench-data/`; the log names
+above are the suite names used in the committed manifests, so a new manifest
+can be diffed against them directly.
 
 On macOS, put GNU gzip first in `PATH` (`brew install gzip pigz gnu-time`)
 and run with a UTF-8 locale. All scripts first check, through

@@ -1,0 +1,517 @@
+#platform	Linux-7.2.15-76070215-generic-x86_64-with-glibc2.39	x86_64
+#R	R version 4.6.2 (2026-10-29) x86_64-pc-linux-gnu Rsubread 2.28.0 sizeof.longdouble 16
+#rustc	rustc 1.100.1 (20ddd0171 2026-11-25)
+#simreads	simreads 0.1.0	git c25d969
+error	extras/expr_all_zero	both error
+error	extras/rl150_noq	both error
+error	extras/rl249_q	both error
+error	extras/rl250_q	both error
+error	extras/seed_-2147483648	both error
+error	extras/seed_2147483648	both error
+error	grid/err_lib0	both error
+error	grid/err_min_lt_rl	both error
+error	grid/err_rl251	both error
+error	grid/err_rl_mismatch	both error
+error	grid/err_ss	both error
+error	grid/ev_allna	both error
+error	grid/ev_inf	both error
+error	grid/ev_negative	both error
+error	grid/ev_nonnum	both error
+error	grid/ev_overflow	both error
+error	grid/fa_dup_name	both error
+error	grid/fa_empty	both error
+error	grid/fa_empty_name	both error
+error	grid/fa_header_only	both error
+error	grid/fa_leading_seq	both error
+error	grid/frag_min_lt_rl2	both error
+error	grid/lib_2p31	both error
+error	grid/lib_nan	both error
+error	grid/lib_over_1e8	both error
+error	grid/max_inf	both error
+error	grid/max_lt_min	both error
+error	grid/mean_lt1	both error
+error	grid/mean_nan	both error
+error	grid/min_nan	both error
+error	grid/rl0	both error
+error	grid/rl0_4	both error
+error	grid/rl50_noq	both error
+error	grid/rl50_qgz	both error
+error	grid/rl50_qwrong	both error
+error	grid/sd_inf	both error
+error	grid/sd_zero	both error
+error	grid/syn_q_crlf	both error
+error	grid/syn_q_mixed	both error
+error	gzblank/blank03_bgzf.fa.gz.s0	both error
+error	gzblank/blank03_bgzf.fa.gz.s1	both error
+error	gzblank/blank03_g1.fa.gz.s0	both error
+error	gzblank/blank03_g1.fa.gz.s1	both error
+error	gzblank/blank03_g6.fa.gz.s0	both error
+error	gzblank/blank03_g6.fa.gz.s1	both error
+error	gzblank/blank03_g9.fa.gz.s0	both error
+error	gzblank/blank03_g9.fa.gz.s1	both error
+error	gzblank/blank03_multi.fa.gz.s0	both error
+error	gzblank/blank03_multi.fa.gz.s1	both error
+error	gzblank/blank03_pigz.fa.gz.s0	both error
+error	gzblank/blank03_pigz.fa.gz.s1	both error
+error	gzblank/blank03_zf4096.fa.gz.s0	both error
+error	gzblank/blank03_zf4096.fa.gz.s1	both error
+error	gzblank/blank03_zf997.fa.gz.s0	both error
+error	gzblank/blank03_zf997.fa.gz.s1	both error
+error	gzblank/blank04_bgzf.fa.gz.s0	both error
+error	gzblank/blank04_bgzf.fa.gz.s1	both error
+error	gzblank/blank04_g1.fa.gz.s0	both error
+error	gzblank/blank04_g1.fa.gz.s1	both error
+error	gzblank/blank04_g6.fa.gz.s0	both error
+error	gzblank/blank04_g6.fa.gz.s1	both error
+error	gzblank/blank04_g9.fa.gz.s0	both error
+error	gzblank/blank04_g9.fa.gz.s1	both error
+error	gzblank/blank04_multi.fa.gz.s0	both error
+error	gzblank/blank04_multi.fa.gz.s1	both error
+error	gzblank/blank04_zf4096.fa.gz.s0	both error
+error	gzblank/blank04_zf4096.fa.gz.s1	both error
+error	gzblank/blank04_zf997.fa.gz.s0	both error
+error	gzblank/blank04_zf997.fa.gz.s1	both error
+error	gzblank/blank05_bgzf.fa.gz.s0	both error
+error	gzblank/blank05_bgzf.fa.gz.s1	both error
+error	gzblank/blank05_g1.fa.gz.s0	both error
+error	gzblank/blank05_g1.fa.gz.s1	both error
+error	gzblank/blank05_g6.fa.gz.s0	both error
+error	gzblank/blank05_g6.fa.gz.s1	both error
+error	gzblank/blank05_g9.fa.gz.s0	both error
+error	gzblank/blank05_g9.fa.gz.s1	both error
+error	gzblank/blank05_multi.fa.gz.s0	both error
+error	gzblank/blank05_multi.fa.gz.s1	both error
+error	gzblank/blank05_pigz.fa.gz.s0	both error
+error	gzblank/blank05_pigz.fa.gz.s1	both error
+error	gzblank/blank05_zf997.fa.gz.s0	both error
+error	gzblank/blank05_zf997.fa.gz.s1	both error
+error	gzblank/blank06_g1.fa.gz.s0	both error
+error	gzblank/blank06_g1.fa.gz.s1	both error
+error	gzblank/blank06_g6.fa.gz.s0	both error
+error	gzblank/blank06_g6.fa.gz.s1	both error
+error	gzblank/blank06_g9.fa.gz.s0	both error
+error	gzblank/blank06_g9.fa.gz.s1	both error
+error	gzblank/blank06_multi.fa.gz.s0	both error
+error	gzblank/blank06_multi.fa.gz.s1	both error
+error	gzblank/blank06_pigz.fa.gz.s0	both error
+error	gzblank/blank06_pigz.fa.gz.s1	both error
+error	gzblank/blank06_zf4096.fa.gz.s0	both error
+error	gzblank/blank06_zf4096.fa.gz.s1	both error
+error	gzblank/blank06_zf997.fa.gz.s0	both error
+error	gzblank/blank06_zf997.fa.gz.s1	both error
+error	gzblank/blank07_bgzf.fa.gz.s0	both error
+error	gzblank/blank07_bgzf.fa.gz.s1	both error
+error	gzblank/blank07_g1.fa.gz.s0	both error
+error	gzblank/blank07_g1.fa.gz.s1	both error
+error	gzblank/blank07_g6.fa.gz.s0	both error
+error	gzblank/blank07_g6.fa.gz.s1	both error
+error	gzblank/blank07_g9.fa.gz.s0	both error
+error	gzblank/blank07_g9.fa.gz.s1	both error
+error	gzblank/blank07_multi.fa.gz.s0	both error
+error	gzblank/blank07_multi.fa.gz.s1	both error
+error	gzblank/blank07_pigz.fa.gz.s0	both error
+error	gzblank/blank07_pigz.fa.gz.s1	both error
+error	gzblank/blank07_zf4096.fa.gz.s0	both error
+error	gzblank/blank07_zf4096.fa.gz.s1	both error
+error	gzblank/blank07_zf997.fa.gz.s0	both error
+error	gzblank/blank07_zf997.fa.gz.s1	both error
+error	gzblank/blank08_bgzf.fa.gz.s0	both error
+error	gzblank/blank08_bgzf.fa.gz.s1	both error
+error	gzblank/blank08_g1.fa.gz.s0	both error
+error	gzblank/blank08_g1.fa.gz.s1	both error
+error	gzblank/blank08_g6.fa.gz.s0	both error
+error	gzblank/blank08_g6.fa.gz.s1	both error
+error	gzblank/blank08_g9.fa.gz.s0	both error
+error	gzblank/blank08_g9.fa.gz.s1	both error
+error	gzblank/blank08_multi.fa.gz.s0	both error
+error	gzblank/blank08_multi.fa.gz.s1	both error
+error	gzblank/blank08_pigz.fa.gz.s0	both error
+error	gzblank/blank08_pigz.fa.gz.s1	both error
+error	gzblank/blank08_zf4096.fa.gz.s0	both error
+error	gzblank/blank08_zf4096.fa.gz.s1	both error
+error	gzblank/blank08_zf997.fa.gz.s0	both error
+error	gzblank/blank08_zf997.fa.gz.s1	both error
+error	gzblank/blank09_bgzf.fa.gz.s0	both error
+error	gzblank/blank09_bgzf.fa.gz.s1	both error
+error	gzblank/blank09_g1.fa.gz.s0	both error
+error	gzblank/blank09_g1.fa.gz.s1	both error
+error	gzblank/blank09_g9.fa.gz.s0	both error
+error	gzblank/blank09_g9.fa.gz.s1	both error
+error	gzblank/blank09_zf4096.fa.gz.s0	both error
+error	gzblank/blank09_zf4096.fa.gz.s1	both error
+error	gzblank/blank09_zf997.fa.gz.s0	both error
+error	gzblank/blank09_zf997.fa.gz.s1	both error
+error	gzblank/blank10_bgzf.fa.gz.s0	both error
+error	gzblank/blank10_bgzf.fa.gz.s1	both error
+error	gzblank/blank10_g1.fa.gz.s0	both error
+error	gzblank/blank10_g1.fa.gz.s1	both error
+error	gzblank/blank10_g6.fa.gz.s0	both error
+error	gzblank/blank10_g6.fa.gz.s1	both error
+error	gzblank/blank10_g9.fa.gz.s0	both error
+error	gzblank/blank10_g9.fa.gz.s1	both error
+error	gzblank/blank10_multi.fa.gz.s0	both error
+error	gzblank/blank10_multi.fa.gz.s1	both error
+error	gzblank/blank10_pigz.fa.gz.s0	both error
+error	gzblank/blank10_pigz.fa.gz.s1	both error
+error	gzblank/blank10_zf4096.fa.gz.s0	both error
+error	gzblank/blank10_zf4096.fa.gz.s1	both error
+error	gzblank/blank10_zf997.fa.gz.s0	both error
+error	gzblank/blank10_zf997.fa.gz.s1	both error
+error	gzblank/blank11_bgzf.fa.gz.s0	both error
+error	gzblank/blank11_bgzf.fa.gz.s1	both error
+error	gzblank/blank11_g1.fa.gz.s0	both error
+error	gzblank/blank11_g1.fa.gz.s1	both error
+error	gzblank/blank11_g6.fa.gz.s0	both error
+error	gzblank/blank11_g6.fa.gz.s1	both error
+error	gzblank/blank11_g9.fa.gz.s0	both error
+error	gzblank/blank11_g9.fa.gz.s1	both error
+error	gzblank/blank11_multi.fa.gz.s0	both error
+error	gzblank/blank11_multi.fa.gz.s1	both error
+error	gzblank/blank11_pigz.fa.gz.s0	both error
+error	gzblank/blank11_pigz.fa.gz.s1	both error
+error	gzblank/blank11_zf4096.fa.gz.s0	both error
+error	gzblank/blank11_zf4096.fa.gz.s1	both error
+error	gzblank/blank11_zf997.fa.gz.s0	both error
+error	gzblank/blank11_zf997.fa.gz.s1	both error
+error	gzblank/blank12_bgzf.fa.gz.s0	both error
+error	gzblank/blank12_bgzf.fa.gz.s1	both error
+error	gzblank/blank12_g1.fa.gz.s0	both error
+error	gzblank/blank12_g1.fa.gz.s1	both error
+error	gzblank/blank12_g6.fa.gz.s0	both error
+error	gzblank/blank12_g6.fa.gz.s1	both error
+error	gzblank/blank12_g9.fa.gz.s0	both error
+error	gzblank/blank12_g9.fa.gz.s1	both error
+error	gzblank/blank12_multi.fa.gz.s0	both error
+error	gzblank/blank12_multi.fa.gz.s1	both error
+error	gzblank/blank12_pigz.fa.gz.s0	both error
+error	gzblank/blank12_pigz.fa.gz.s1	both error
+error	gzblank/blank12_zf4096.fa.gz.s0	both error
+error	gzblank/blank12_zf4096.fa.gz.s1	both error
+error	gzblank/blank12_zf997.fa.gz.s0	both error
+error	gzblank/blank12_zf997.fa.gz.s1	both error
+error	gzblank/blank14_bgzf.fa.gz.s0	both error
+error	gzblank/blank14_bgzf.fa.gz.s1	both error
+error	gzblank/blank14_g1.fa.gz.s0	both error
+error	gzblank/blank14_g1.fa.gz.s1	both error
+error	gzblank/blank14_g6.fa.gz.s0	both error
+error	gzblank/blank14_g6.fa.gz.s1	both error
+error	gzblank/blank14_g9.fa.gz.s0	both error
+error	gzblank/blank14_g9.fa.gz.s1	both error
+error	gzblank/blank14_multi.fa.gz.s0	both error
+error	gzblank/blank14_multi.fa.gz.s1	both error
+error	gzblank/blank14_pigz.fa.gz.s0	both error
+error	gzblank/blank14_pigz.fa.gz.s1	both error
+error	gzblank/blank14_zf4096.fa.gz.s0	both error
+error	gzblank/blank14_zf4096.fa.gz.s1	both error
+error	gzblank/blank14_zf997.fa.gz.s0	both error
+error	gzblank/blank14_zf997.fa.gz.s1	both error
+error	real/yeast_full_names	both error
+error	scan-edge/dup_name.fa.s0	both error
+error	scan-edge/dup_name.fa.s1	both error
+error	scan-edge/dup_name_simplify.fa.s1	both error
+error	scan-edge/empty_name.fa.s0	both error
+error	scan-edge/empty_name.fa.s1	both error
+error	scan-edge/empty_tx_last.fa.s0	both error
+error	scan-edge/empty_tx_last.fa.s1	both error
+error	scan-edge/empty_tx_middle.fa.s0	both error
+error	scan-edge/empty_tx_middle.fa.s1	both error
+error	scan-edge/hdr998.fa.s0	both error
+error	scan-edge/hdr998.fa.s1	both error
+error	scan-edge/header_only.fa.s0	both error
+error	scan-edge/header_only.fa.s1	both error
+error	scan-edge/line998.fa.s0	both error
+error	scan-edge/line998.fa.s1	both error
+error	scan-edge/no_trailing_nl.fa.s0	both error
+error	scan-edge/no_trailing_nl.fa.s1	both error
+error	scan-edge/two_bytes.fa.s0	both error
+error	scan-edge/two_bytes.fa.s1	both error
+input	Saccharomyces_cerevisiae.R64-1-1.cdna.all.fa.gz	3cc5b6bb7ff166cffac5c45317dad7052d06431f43f709ed14b33779702dc6a4
+input	gencode.v50.transcripts.fa.gz	5a320f524d73b5793518eb19b118829033713443d0f42af20a67bb31cc06cf56
+rmath_ref	dgamma.txt	76d5f86dce5da6092d48ad176ac75b570ea01747db786fb43d57c1d04b8238fb
+rmath_ref	frag.txt	ae90540be6f9d4805dd9f1a9dfc89679fe389e0424f2ee6c5f9c2ba56dc0d5f4
+rmath_ref	numfield.txt	785256c69307739d97fcbb989b1de08b475da987b57c9f03aea84d97446da656
+rmath_ref	rbinom.txt	002c6526de645fef5c09958baf725ebec11ec8e23f6d1002edcd16fa271af072
+rmath_ref	rmultinom.txt	eb6a2b7b5f5c35de08787eef6e75460eaa65ac416cd442971dfa21e61b0f3df4
+rmath_ref	sample.txt	5695d049a78bc01e335aff0835c526a3bfcc5e45a1a1e86cbee368ef6700dec0
+rmath_ref	strtod_in.txt	a29f3089053a39601fe722410eebb2bbe6946b6bbfa3ecfd567a78e1909cf11b
+rmath_ref	strtod_out.txt	1e95f9d0bc79891183c657a8150e8056265e76ee6dab861dcc4ec4a1287f7e4b
+rmath_ref	typecvt.txt	347704ff430429fe3339bbddf22643091e2c511b6b5012ba04500aed77fce983
+rmath_ref	unif.txt	5ffe32e715835bd3d5a61df9ae7dc80b04bf655a86c8c771c4fbb9d91b465667
+rmath_ref	vec.txt	8c0f11573cd10003f73558b81557cbb4ad2aa661b27a1a503b15506b5614c77a
+scan	gzblank/blank00_bgzf.fa.gz.s0	identical
+scan	gzblank/blank00_bgzf.fa.gz.s1	identical
+scan	gzblank/blank00_g1.fa.gz.s0	identical
+scan	gzblank/blank00_g1.fa.gz.s1	identical
+scan	gzblank/blank00_g6.fa.gz.s0	identical
+scan	gzblank/blank00_g6.fa.gz.s1	identical
+scan	gzblank/blank00_g9.fa.gz.s0	identical
+scan	gzblank/blank00_g9.fa.gz.s1	identical
+scan	gzblank/blank00_multi.fa.gz.s0	identical
+scan	gzblank/blank00_multi.fa.gz.s1	identical
+scan	gzblank/blank00_pigz.fa.gz.s0	identical
+scan	gzblank/blank00_pigz.fa.gz.s1	identical
+scan	gzblank/blank00_zf4096.fa.gz.s0	identical
+scan	gzblank/blank00_zf4096.fa.gz.s1	identical
+scan	gzblank/blank00_zf997.fa.gz.s0	identical
+scan	gzblank/blank00_zf997.fa.gz.s1	identical
+scan	gzblank/blank01_bgzf.fa.gz.s0	identical
+scan	gzblank/blank01_bgzf.fa.gz.s1	identical
+scan	gzblank/blank01_g1.fa.gz.s0	identical
+scan	gzblank/blank01_g1.fa.gz.s1	identical
+scan	gzblank/blank01_g6.fa.gz.s0	identical
+scan	gzblank/blank01_g6.fa.gz.s1	identical
+scan	gzblank/blank01_g9.fa.gz.s0	identical
+scan	gzblank/blank01_g9.fa.gz.s1	identical
+scan	gzblank/blank01_multi.fa.gz.s0	identical
+scan	gzblank/blank01_multi.fa.gz.s1	identical
+scan	gzblank/blank01_pigz.fa.gz.s0	identical
+scan	gzblank/blank01_pigz.fa.gz.s1	identical
+scan	gzblank/blank01_zf4096.fa.gz.s0	identical
+scan	gzblank/blank01_zf4096.fa.gz.s1	identical
+scan	gzblank/blank01_zf997.fa.gz.s0	identical
+scan	gzblank/blank01_zf997.fa.gz.s1	identical
+scan	gzblank/blank02_bgzf.fa.gz.s0	identical
+scan	gzblank/blank02_bgzf.fa.gz.s1	identical
+scan	gzblank/blank02_g1.fa.gz.s0	identical
+scan	gzblank/blank02_g1.fa.gz.s1	identical
+scan	gzblank/blank02_g6.fa.gz.s0	identical
+scan	gzblank/blank02_g6.fa.gz.s1	identical
+scan	gzblank/blank02_g9.fa.gz.s0	identical
+scan	gzblank/blank02_g9.fa.gz.s1	identical
+scan	gzblank/blank02_multi.fa.gz.s0	identical
+scan	gzblank/blank02_multi.fa.gz.s1	identical
+scan	gzblank/blank02_pigz.fa.gz.s0	identical
+scan	gzblank/blank02_pigz.fa.gz.s1	identical
+scan	gzblank/blank02_zf4096.fa.gz.s0	identical
+scan	gzblank/blank02_zf4096.fa.gz.s1	identical
+scan	gzblank/blank02_zf997.fa.gz.s0	identical
+scan	gzblank/blank02_zf997.fa.gz.s1	identical
+scan	gzblank/blank04_pigz.fa.gz.s0	identical
+scan	gzblank/blank04_pigz.fa.gz.s1	identical
+scan	gzblank/blank05_zf4096.fa.gz.s0	identical
+scan	gzblank/blank05_zf4096.fa.gz.s1	identical
+scan	gzblank/blank06_bgzf.fa.gz.s0	identical
+scan	gzblank/blank06_bgzf.fa.gz.s1	identical
+scan	gzblank/blank09_g6.fa.gz.s0	identical
+scan	gzblank/blank09_g6.fa.gz.s1	identical
+scan	gzblank/blank09_multi.fa.gz.s0	identical
+scan	gzblank/blank09_multi.fa.gz.s1	identical
+scan	gzblank/blank09_pigz.fa.gz.s0	identical
+scan	gzblank/blank09_pigz.fa.gz.s1	identical
+scan	gzblank/blank13_bgzf.fa.gz.s0	identical
+scan	gzblank/blank13_bgzf.fa.gz.s1	identical
+scan	gzblank/blank13_g1.fa.gz.s0	identical
+scan	gzblank/blank13_g1.fa.gz.s1	identical
+scan	gzblank/blank13_g6.fa.gz.s0	identical
+scan	gzblank/blank13_g6.fa.gz.s1	identical
+scan	gzblank/blank13_g9.fa.gz.s0	identical
+scan	gzblank/blank13_g9.fa.gz.s1	identical
+scan	gzblank/blank13_multi.fa.gz.s0	identical
+scan	gzblank/blank13_multi.fa.gz.s1	identical
+scan	gzblank/blank13_pigz.fa.gz.s0	identical
+scan	gzblank/blank13_pigz.fa.gz.s1	identical
+scan	gzblank/blank13_zf4096.fa.gz.s0	identical
+scan	gzblank/blank13_zf4096.fa.gz.s1	identical
+scan	gzblank/blank13_zf997.fa.gz.s0	identical
+scan	gzblank/blank13_zf997.fa.gz.s1	identical
+scan	real/Saccharomyces_cerevisiae.R64-1-1.cdna.all.fa.gz.s0	identical
+scan	real/Saccharomyces_cerevisiae.R64-1-1.cdna.all.fa.gz.s1	identical
+scan	real/gencode.v50.transcripts.fa.gz.s0	identical
+scan	real/gencode.v50.transcripts.fa.gz.s1	identical
+scan	scan-edge/basic.bgzip.fa.gz.s0	identical
+scan	scan-edge/basic.bgzip.fa.gz.s1	identical
+scan	scan-edge/basic.concat.fa.gz.s0	identical
+scan	scan-edge/basic.concat.fa.gz.s1	identical
+scan	scan-edge/basic.fa.gz.s0	identical
+scan	scan-edge/basic.fa.gz.s1	identical
+scan	scan-edge/basic.fa.s0	identical
+scan	scan-edge/basic.fa.s1	identical
+scan	scan-edge/blank_lines.fa.s0	identical
+scan	scan-edge/blank_lines.fa.s1	identical
+scan	scan-edge/crlf.fa.s0	identical
+scan	scan-edge/crlf.fa.s1	identical
+scan	scan-edge/dup_name_simplify.fa.s0	identical
+scan	scan-edge/empty.fa.s0	identical
+scan	scan-edge/empty.fa.s1	identical
+scan	scan-edge/hdr997.fa.s0	identical
+scan	scan-edge/hdr997.fa.s1	identical
+scan	scan-edge/leading_blank.fa.s0	identical
+scan	scan-edge/leading_blank.fa.s1	identical
+scan	scan-edge/leading_seq.fa.s0	identical
+scan	scan-edge/leading_seq.fa.s1	identical
+scan	scan-edge/leading_seq_empty_first.fa.s0	identical
+scan	scan-edge/leading_seq_empty_first.fa.s1	identical
+scan	scan-edge/line997.fa.s0	identical
+scan	scan-edge/line997.fa.s1	identical
+scan	scan-edge/numeric_names.fa.s0	identical
+scan	scan-edge/numeric_names.fa.s1	identical
+scan	scan-edge/one_byte.fa.s0	identical
+scan	scan-edge/one_byte.fa.s1	identical
+scan	scan-edge/quote_names.fa.s0	identical
+scan	scan-edge/quote_names.fa.s1	identical
+scan	scan-edge/space_pipe_names.fa.s0	identical
+scan	scan-edge/space_pipe_names.fa.s1	identical
+scan	scan-edge/utf8_lower.fa.s0	identical
+scan	scan-edge/utf8_lower.fa.s1	identical
+scan_table	real/scan/Saccharomyces_cerevisiae.R64-1-1.cdna.all.fa.gz.s0.rs.tsv	cc7fff81e9c1a7343c0e1cab02f68401dfa8b7216029e9ffaee03d6e84c8480b
+scan_table	real/scan/Saccharomyces_cerevisiae.R64-1-1.cdna.all.fa.gz.s1.rs.tsv	e5741aab7fde906c7f30ad09042e9fad63c6e291cd89a86cdeb0f8f59c459133
+scan_table	real/scan/gencode.v50.transcripts.fa.gz.s0.rs.tsv	f9acb0c037b00672bf08b7f728d855555ee444e3218e1244f4605aa1763e513b
+scan_table	real/scan/gencode.v50.transcripts.fa.gz.s1.rs.tsv	99176a335bb3c0766c849dccf408531271604f1039130dcaa458b0369d78c778
+scan_table	scan/basic.bgzip.fa.gz.s0.rs.tsv	d58a9eb5b6b87ddece3c60d29a8030a7ce5496418b8515972498ab5f8b3832cb
+scan_table	scan/basic.bgzip.fa.gz.s1.rs.tsv	9a1ae58a74b5a1641f8f4c8cd15a25d546388bb8e4fd1e2c27c4daec2a12a71e
+scan_table	scan/basic.concat.fa.gz.s0.rs.tsv	d58a9eb5b6b87ddece3c60d29a8030a7ce5496418b8515972498ab5f8b3832cb
+scan_table	scan/basic.concat.fa.gz.s1.rs.tsv	9a1ae58a74b5a1641f8f4c8cd15a25d546388bb8e4fd1e2c27c4daec2a12a71e
+scan_table	scan/basic.fa.gz.s0.rs.tsv	d58a9eb5b6b87ddece3c60d29a8030a7ce5496418b8515972498ab5f8b3832cb
+scan_table	scan/basic.fa.gz.s1.rs.tsv	9a1ae58a74b5a1641f8f4c8cd15a25d546388bb8e4fd1e2c27c4daec2a12a71e
+scan_table	scan/basic.fa.s0.rs.tsv	d58a9eb5b6b87ddece3c60d29a8030a7ce5496418b8515972498ab5f8b3832cb
+scan_table	scan/basic.fa.s1.rs.tsv	9a1ae58a74b5a1641f8f4c8cd15a25d546388bb8e4fd1e2c27c4daec2a12a71e
+scan_table	scan/blank_lines.fa.s0.rs.tsv	f6a8428703530eb5f7651ae164bee12af439cb61c3e3d7bc017b61defe98905a
+scan_table	scan/blank_lines.fa.s1.rs.tsv	f6a8428703530eb5f7651ae164bee12af439cb61c3e3d7bc017b61defe98905a
+scan_table	scan/crlf.fa.s0.rs.tsv	8e3966177b458679590c120f4ccc22429038f4f095171d0c8ac8233b81f49cdf
+scan_table	scan/crlf.fa.s1.rs.tsv	dfd6407628206a6294466922a5c17521521e91bcb03c838c7c17b989c8487476
+scan_table	scan/dup_name_simplify.fa.s0.rs.tsv	be8e57fc05958ccce20ca9311f944a266c28145bee97ab998e427edad3b82ce6
+scan_table	scan/empty.fa.s0.rs.tsv	546f2b1d77deedd4ce191939c2b48d55231cefad86464511394f3cd7c9cd3bb2
+scan_table	scan/empty.fa.s1.rs.tsv	546f2b1d77deedd4ce191939c2b48d55231cefad86464511394f3cd7c9cd3bb2
+scan_table	scan/hdr997.fa.s0.rs.tsv	853e3f4b35ce93edcc23e67ac9c3af51afe3cfd25554f308d67b58a01abe0dd6
+scan_table	scan/hdr997.fa.s1.rs.tsv	853e3f4b35ce93edcc23e67ac9c3af51afe3cfd25554f308d67b58a01abe0dd6
+scan_table	scan/leading_blank.fa.s0.rs.tsv	546f2b1d77deedd4ce191939c2b48d55231cefad86464511394f3cd7c9cd3bb2
+scan_table	scan/leading_blank.fa.s1.rs.tsv	546f2b1d77deedd4ce191939c2b48d55231cefad86464511394f3cd7c9cd3bb2
+scan_table	scan/leading_seq.fa.s0.rs.tsv	37bfd279a30c3da0d115646e11ed4d6f66a64fe243d3f70336bafac3f92645c9
+scan_table	scan/leading_seq.fa.s1.rs.tsv	37bfd279a30c3da0d115646e11ed4d6f66a64fe243d3f70336bafac3f92645c9
+scan_table	scan/leading_seq_empty_first.fa.s0.rs.tsv	b690697c39d1876d3482cc30b645968efbb47937570b95636fbf971062fb75d1
+scan_table	scan/leading_seq_empty_first.fa.s1.rs.tsv	b690697c39d1876d3482cc30b645968efbb47937570b95636fbf971062fb75d1
+scan_table	scan/line997.fa.s0.rs.tsv	bc0cde62682c71b7214732e3d8df9eab1a3ebe44444ea90d9020bb5dd4eae34c
+scan_table	scan/line997.fa.s1.rs.tsv	bc0cde62682c71b7214732e3d8df9eab1a3ebe44444ea90d9020bb5dd4eae34c
+scan_table	scan/numeric_names.fa.s0.rs.tsv	542570b895e9088a50936e2fbc8d9ee9b40f609243655b4354451e031b83d805
+scan_table	scan/numeric_names.fa.s1.rs.tsv	542570b895e9088a50936e2fbc8d9ee9b40f609243655b4354451e031b83d805
+scan_table	scan/one_byte.fa.s0.rs.tsv	546f2b1d77deedd4ce191939c2b48d55231cefad86464511394f3cd7c9cd3bb2
+scan_table	scan/one_byte.fa.s1.rs.tsv	546f2b1d77deedd4ce191939c2b48d55231cefad86464511394f3cd7c9cd3bb2
+scan_table	scan/quote_names.fa.s0.rs.tsv	92cc59d27a14521daee5f1b597ad26f9cea9d5886b4cf7554ab559f0e6aab46d
+scan_table	scan/quote_names.fa.s1.rs.tsv	92cc59d27a14521daee5f1b597ad26f9cea9d5886b4cf7554ab559f0e6aab46d
+scan_table	scan/space_pipe_names.fa.s0.rs.tsv	f50c578304cf7d231a6c8a9a6bb303cbe6f29ce316c299991f41721f668ef830
+scan_table	scan/space_pipe_names.fa.s1.rs.tsv	0035f20e920b2e87ce4a4b2b9e5f52b7e6575b74e755fb7b9cb043cf85037508
+scan_table	scan/utf8_lower.fa.s0.rs.tsv	8f29cc78a5c143f75f01f072e7aa84f9deabcb4ef2f25e3c061820fd371f6e98
+scan_table	scan/utf8_lower.fa.s1.rs.tsv	8f29cc78a5c143f75f01f072e7aa84f9deabcb4ef2f25e3c061820fd371f6e98
+sim	datasets/gencode_sparse_pe	nreads=200000 R1=b4b9daf60e8793fccbf46e866e0c8fa4 R2=8d77c76c3e1b5a6383d224f39c0c205e
+sim	datasets/yiupac_pe_noerr	nreads=500000 R1=6410458f610987b8f099e8d0f0046a24 R2=b1d66b2591a01910821cc021b0f0d1ed
+sim	datasets/yiupac_pe_ss0_truth	nreads=1000000 R1=8b1777920561585727f4f74281b4fee7 R2=3da8bb37452eb5dde135932e74c1d5c7
+sim	datasets/yiupac_pe_ss1_rl100	nreads=500000 R1=4359e1b883c060a3d8daf5ca09a33a8c R2=44e3ec03bb7bbc609b8b92d4ff2396f9
+sim	datasets/yiupac_q_binned	nreads=200000 R1=1364d5bb56cb619eda9d62d165293f2d R2=efa106611a8b0af6e98e4189de5529e1
+sim	datasets/yiupac_q_lowq	nreads=200000 R1=33a4be543a0c6d871d881d7412bf4479 R2=4bdc3872f6f53538a3d30e42b2533a02
+sim	datasets/yiupac_q_phred64	nreads=200000 R1=d3ae60817795b99e1a0c1548df970828 R2=e72d29bd89a2e318962bfb8266cfe7f9
+sim	datasets/yiupac_q_q0	nreads=200000 R1=397136d0b2ee39ad35a50f718c6fc962 R2=5df557660c2080d5c4eb7aed303d537b
+sim	datasets/yiupac_se_ss2	nreads=1000000 R1=2c508c0290360e92e975fb9d1e195c8c
+sim	datasets/yskew_pe	nreads=1000000 R1=d63d0c1ffb6a072bf4d2c508c3dc1093 R2=2ca90595b81f52434c4a4ff8b8d021d6
+sim	datasets/ysparse_pe	nreads=200000 R1=d0d6cffadeac69f3af03e5eb466c52a6 R2=1a5277dc77d060e0d07afb38b23d6cfe
+sim	extras/ref	nreads=200000 R1=34c71f98e815e4a502ad1094c03b8123 R2=c53e8dde0852f829f556163079a2fcef
+sim	extras/rl101_q	nreads=20000 R1=4ffdcfd6e9f04e1be82d4810074e340c R2=a0da04ddaa2fe05ec7e0ab292f073014
+sim	extras/rl150_q	nreads=20000 R1=2757d79debb3e2bb478fba18960b3bb5 R2=9d4b7614881d8d20a47d724b436b1b54
+sim	extras/rl248_q	nreads=20000 R1=c5fe0d2dbf63437877b78840f41beaa8 R2=04743cae851e438009c6bb1d426369c6
+sim	extras/rl250_noerr	nreads=20000 R1=2e16c3b2bea2cf4cb056c663a0205597 R2=f3c6045486ad3f29d6c473c142ab76db
+sim	extras/rl50_qhigh	nreads=5000 R1=c0d2e31b15d8023bd26a5d7e1198f0ac R2=86093242b145d5b2b65d36850be5a66c
+sim	extras/seed_-2147483647	nreads=3000 R1=0ed138f13c92138a4c888659127ffd79 R2=cfa69946f8ca65383e5edce98de0710e
+sim	extras/seed_0	nreads=3000 R1=fca254e68264f96374e18b2bd22a6658 R2=0eac4f8987579967a4e3b83da1f43c7f
+sim	extras/seed_2147483647	nreads=3000 R1=65f40718b8752986420588db1f6927d0 R2=c9c3c781514e444a03e21d7a4c2be4e5
+sim	extras/yeast_plain_fa	nreads=200000 R1=959771f28b2974bf20161726a78ab84f R2=baf7c69662241196b09908cb1aefd33e
+sim	grid/bgzip_input	nreads=100000 R1=cb46818499bdf2bb3751cf7dc63b3dd5
+sim	grid/big_lib	nreads=200000 R1=34c71f98e815e4a502ad1094c03b8123 R2=c53e8dde0852f829f556163079a2fcef
+sim	grid/ev_bom	nreads=2000 R1=0adcdd59b12e9e3a790217013563d448
+sim	grid/ev_crlf	nreads=2000 R1=0adcdd59b12e9e3a790217013563d448
+sim	grid/ev_dominant	nreads=2000 R1=689cf4f5bc87ba43f13fe7f2decbeb4e
+sim	grid/ev_subnormal	nreads=2000 R1=83502aa3fdee127a755777f5d3edeb26
+sim	grid/ev_syntax	nreads=2000 R1=0e96351b5df70f5f3f0ed1b9154e379e
+sim	grid/expr_whitespace	nreads=2000 R1=faa4fcac6e221a1bf9c41655d73768dd
+sim	grid/frag_minmax	nreads=100000 R1=00b394c52ea8fdafc3d3b401470fb691
+sim	grid/frag_narrow	nreads=100000 R1=178eee1919f0a27459424f695447aa73 R2=d4a7861ecb2040c35332f964ec12f61e
+sim	grid/frag_nonint	nreads=2000 R1=be788a47001764d3079fb452ff4bb911
+sim	grid/frag_ratio_2p60	nreads=20000 R1=9793275e569f969dfe094156e6002509 R2=33dcbe0cdaef8240d2512846f4fce0cb
+sim	grid/frag_ratio_2p70	nreads=20000 R1=07b84e849b054c94288914e089da5387 R2=f4c77cfe2599dee1e7a501b7df8d4d0c
+sim	grid/frag_ratio_2p86	nreads=20000 R1=10a1fa38984508518a0606dfca9cc87f
+sim	grid/frag_shape_lt1	nreads=100000 R1=65572b08a374193c1a7450baa0c7255f
+sim	grid/frag_shape_s	nreads=100000 R1=256087e8a5eddeacce2cbd6c065e618c
+sim	grid/frag_wide	nreads=100000 R1=03a88aa4e83473b3bc93050ff35dd4fa R2=31c3cfbf08a0d00709b24301c0db0595
+sim	grid/gz_blank_merge	nreads=569 R1=1b39ca88c7b369693a65a762f8d9c000
+sim	grid/gz_input	nreads=100000 R1=9e72302e1db6b5bdc0e5eb8b98932ce4
+sim	grid/lib1	nreads=1 R1=306fdf4b87acc870337786cd0bc4c3fc
+sim	grid/lib1_pe	nreads=1 R1=78c5e8efcb7539df66c62264efb3ee75 R2=bb608af90c363f9402a167a4008ec7dd
+sim	grid/lib_frac	nreads=1000 R1=f9608035696f93f5aaedd2821b6710f1
+sim	grid/na_expr	nreads=4000 R1=6905ea96d97060f56171e083c37916b7
+sim	grid/names_Ftrue	nreads=200 R1=563ec21ae411732cfce4266c062886da
+sim	grid/names_tf	nreads=200 R1=359918511d29522ddd27acec123b0874
+sim	grid/names_true1	nreads=200 R1=d2e5ea258e3aa57b75b2d70a0e80f0b0
+sim	grid/noerr_pe	nreads=5000 R1=4fc6eb176cf903938cb05f848cd30fca R2=120ccc03599fc87a6b0f0fb3d10a40e7
+sim	grid/noerr_se	nreads=5000 R1=cce2dcd363e7c63a262f412b0fe2636a
+sim	grid/rl100	nreads=5000 R1=14d9e88309fa486765f626afac1e608a R2=40689e7f56a63449ebaeef1c9dfd7ecb
+sim	grid/rl50_noq_noerr	nreads=500 R1=fcf9d0ade2df134bfb6b2c93c61a166b
+sim	grid/rl50_q	nreads=5000 R1=860ae29bf963c975eef2b1de77fc31af R2=57fd0e4fd7a00d457dd47300f8541dda
+sim	grid/rl50_qempty	nreads=500 R1=98b289b2d96fcbe916b6de83920fea9e
+sim	grid/rl50_qgz_noerr	nreads=500 R1=fcf9d0ade2df134bfb6b2c93c61a166b
+sim	grid/rl50_qmissing_noerr	nreads=500 R1=fcf9d0ade2df134bfb6b2c93c61a166b
+sim	grid/rl50_qwrong_noerr	nreads=500 R1=fcf9d0ade2df134bfb6b2c93c61a166b
+sim	grid/s-7_pe0_ss0	nreads=3000 R1=60b93b8c6cc72384eb280d2986b8fa5e
+sim	grid/s-7_pe0_ss0_truth	nreads=3000 R1=3aebec19e7197a6e13c9ad79b09527f2
+sim	grid/s-7_pe0_ss1	nreads=3000 R1=bb68a96c50adb90ca942fd8d68c9fb5a
+sim	grid/s-7_pe0_ss1_truth	nreads=3000 R1=e64d7dc01a3fae91c15bdf8d8096e9f4
+sim	grid/s-7_pe0_ss2	nreads=3000 R1=2ed36bb5c84b6ebbe6a1c95248ed866a
+sim	grid/s-7_pe0_ss2_truth	nreads=3000 R1=8a3e405035aec397184f3b500450b607
+sim	grid/s-7_pe1_ss0	nreads=3000 R1=e1feb690a181e27667d5376781547679 R2=bb2b32736290b17c946b245d01b440c7
+sim	grid/s-7_pe1_ss0_truth	nreads=3000 R1=db3c2c1228c7cbc1be96929359d05bda R2=a89973e077e890c889838bbf1591c5dd
+sim	grid/s-7_pe1_ss1	nreads=3000 R1=2df87eb3b335137b5289f4f0b91be69a R2=eef198b228876e031b8e2d7111345db5
+sim	grid/s-7_pe1_ss1_truth	nreads=3000 R1=f9e650403d79c4d84e1dcaf2683fd672 R2=08c69c249bad91ca036ac4afa1fce054
+sim	grid/s-7_pe1_ss2	nreads=3000 R1=d5681773a134364ad9ed361388a7042c R2=e117ad52bb84e115aada29079de9be64
+sim	grid/s-7_pe1_ss2_truth	nreads=3000 R1=963299836318537033a063119f803149 R2=911d6dc3d0388cfb80835476f21c4b89
+sim	grid/s1_pe0_ss0	nreads=3000 R1=7fb51ec7754efcae70be7de6ef2783af
+sim	grid/s1_pe0_ss0_truth	nreads=3000 R1=b7ae1c14f739baa361d417529d74191a
+sim	grid/s1_pe0_ss1	nreads=3000 R1=420238051e9e94f5aca3cb5244a8e6c5
+sim	grid/s1_pe0_ss1_truth	nreads=3000 R1=30b8bf0a4a634179b8f683363f84fd80
+sim	grid/s1_pe0_ss2	nreads=3000 R1=1ec38e55050cccd843d2e1bd367874ab
+sim	grid/s1_pe0_ss2_truth	nreads=3000 R1=40d3af72de503dbd7aa66885dbfc9cd3
+sim	grid/s1_pe1_ss0	nreads=3000 R1=63fa99429a6af126748e578e5be00ea2 R2=32d9e533391f193d404a3270052f3d5e
+sim	grid/s1_pe1_ss0_truth	nreads=3000 R1=d00bd82f78827941e4a99e023ca45c9f R2=caf4010f226913467dc0d8fa28a6e6f7
+sim	grid/s1_pe1_ss1	nreads=3000 R1=aa0a1d0746a535e699985753d3d02b3f R2=5f556eb95fba9d2f806f27b99b09bc5f
+sim	grid/s1_pe1_ss1_truth	nreads=3000 R1=50bd8fe6b320ceadb44e1f0fb9f2b132 R2=dcdead7e7f9e63c5168cde8e27ad2a9e
+sim	grid/s1_pe1_ss2	nreads=3000 R1=cab8559c35b1535b2837b64cd56a17cf R2=7e07f7509a6158a41313b04f5b447db7
+sim	grid/s1_pe1_ss2_truth	nreads=3000 R1=06212ccf5226aa4c19575cd7f584c0a0 R2=c7d0d051a33dd5325f52fa39543b2e1a
+sim	grid/s42_pe0_ss0	nreads=3000 R1=af6c55291f703464372abced512bdac5
+sim	grid/s42_pe0_ss0_truth	nreads=3000 R1=032530bd59f8897f0292b17d17268a17
+sim	grid/s42_pe0_ss1	nreads=3000 R1=c7937b204d633ea33959c1ca7ca087bc
+sim	grid/s42_pe0_ss1_truth	nreads=3000 R1=267c616f45c087eb94cb38af71d37a5a
+sim	grid/s42_pe0_ss2	nreads=3000 R1=8203ef27142432311b8f972530bdd3b8
+sim	grid/s42_pe0_ss2_truth	nreads=3000 R1=d8cb096123343027b8ffe4ebd6e3e095
+sim	grid/s42_pe1_ss0	nreads=3000 R1=d8b1e644015df9d2bf5ed7c395cbe863 R2=4785735eb2fca8ba6974f7b9a2d1ff6f
+sim	grid/s42_pe1_ss0_truth	nreads=3000 R1=f2c8b7bc5f9b925e3523458c63993ff0 R2=acd3661138a966319edd1f6a99a0314d
+sim	grid/s42_pe1_ss1	nreads=3000 R1=866208291da469e0482cd0704d46c906 R2=3c01df88c75896604d540069acd07d3b
+sim	grid/s42_pe1_ss1_truth	nreads=3000 R1=fd1857fb700381e31ded2825dd13fd46 R2=c44211e3de6b710e47522fc888013b35
+sim	grid/s42_pe1_ss2	nreads=3000 R1=da510fd0d26306d4e84b6635535fdf34 R2=73e78d98cecd72cf7a4262b4f887d976
+sim	grid/s42_pe1_ss2_truth	nreads=3000 R1=0b4b93b24757aa14e1ba1001a263a285 R2=aa283e417e72565866d949f56f065a6f
+sim	grid/sd_negative	nreads=100000 R1=dcd07dbbf854fce916c5d4ea360953a6
+sim	grid/simplify	nreads=4000 R1=08f6d127045409aca96a22476ddb3d80 R2=1c427d968901ceac0ba9be788e91068f
+sim	grid/ss_double	nreads=500 R1=b8f10e8eafbf3279f840a6d390ff7bda
+sim	grid/syn_iupac_noerr	nreads=30000 R1=5dd1ff014a94ac8d7ee6dd207c97b93c R2=891cf39682d047e3d45738aa72f60bc1
+sim	grid/syn_iupac_pe_rl100	nreads=30000 R1=441d513e547c848ce9f680d8f1dd075e R2=bfad4dfd6695c561bca03524a102504e
+sim	grid/syn_iupac_pe_ss1	nreads=50000 R1=fdadbf25ffa51d806c5bf6697701ae31 R2=2ade0a7cb1e626f6d0e807763035aba7
+sim	grid/syn_iupac_pe_ss2	nreads=50000 R1=9a56d94092c28fc451666df1aba3e9e4 R2=a4850223b49f7c6a07c4a9e9b9b8ed56
+sim	grid/syn_iupac_se_ss0	nreads=50000 R1=75ac2625dbabd1c74092e4cb8a9a1336
+sim	grid/syn_q_binned	nreads=20000 R1=20440f98589acf6be4dcf880f525b49c R2=a4f902c6f5d680a5f5738b4a333869bd
+sim	grid/syn_q_lowq	nreads=20000 R1=b408d81771b4f22af240efb9d8d69b26 R2=9672e3d2d2c40d805cba96bf6485cf22
+sim	grid/syn_q_phred64	nreads=20000 R1=2bd768b875929c1485b359478d664e8c R2=771e4dbf4693d2a8b64d9a03ff3f8b4a
+sim	grid/syn_q_q0	nreads=20000 R1=900f81e83cdf9881b9c91b38c6a86c06 R2=79b8854e5edba08a1166d6099c17707f
+sim	grid/syn_short_pe	nreads=50000 R1=da5b60fa1b8f66850418808d5b619ec4 R2=41bf3849c49e13eb109813b5794e2c32
+sim	grid/syn_short_se_narrow	nreads=30000 R1=ccc89a3f3c5333942217ff584df793a9
+sim	grid/syn_skew_pe	nreads=50000 R1=9aa9da3733ca2c6beeee81beb0111dd8 R2=0d5b5d8382b73bf77eb7819f5a4706b8
+sim	grid/syn_sparse_pe	nreads=20000 R1=ae4b9d1dd1b75e6feb0bf22c2eeaafea R2=822248178d40924910c8d23211085fa5
+sim	qualf/q125_pe	nreads=200000 R1=9e6084d671ef3ca877ce8564db0c9e22 R2=7c598bf5bb30c2a13b30125a4f3126d9
+sim	qualf/q125_se	nreads=200000 R1=a5c731b43f33cfee42cbb8cbb521137d
+sim	qualf/q150_pe	nreads=200000 R1=6ae18b1b23fea8441ebca5b6756703ca R2=2d69f38539ce814b8b2334659c34beed
+sim	qualf/q150_se	nreads=200000 R1=842353460acd34f0ea77770e55b6330d
+sim	qualf/q50_pe	nreads=200000 R1=6b88bbfd2cac092728ff6290053813b3 R2=6a9cb3d50fd77f20bd190d928312dabe
+sim	qualf/q50_se	nreads=200000 R1=5d088d8f75bb1c297c2205212fd893dd
+sim	real/gencode_full_pe_ss1	nreads=1000000 R1=f36bcd69d54b3f8585299f590c0245d1 R2=39d0e9e0867ad2b743544f190b0aac16
+sim	real/gencode_s_pe_10M	nreads=10000000 R1=f7a8c1a953e0cd06a72c4f268df95fb8 R2=edd571420d723113a1607a78d53defbf
+sim	real/gencode_s_pe_ss0	nreads=1000000 R1=8732fe006a2965e10549f6a97a801b12 R2=28da0f23e0ce024a0a3a249276a23af6
+sim	real/gencode_s_se_ss2	nreads=1000000 R1=31e9961b103842749af00f0dbbbf8dc4
+sim	real/yeast_pe_frag	nreads=500000 R1=5c2055c3de1a30e18eb06f31038ce8cc R2=784fa5b7294982f702003014584285cc
+sim	real/yeast_pe_ss1_truth	nreads=1000000 R1=b36968477d160dffcbbdf37d1448d9f3 R2=103862abae0f0358b19499684672fdd8
+sim	real/yeast_pe_ss2_rl100	nreads=1000000 R1=0da31940bfdc062514cdbedb43b61f36 R2=ad2e849edff3869b061bc135553c17f6
+sim	real/yeast_se_noerr	nreads=500000 R1=601eeaead3aec593363ddd8f0a52bc10
+sim	real/yeast_se_ss0	nreads=1000000 R1=c0b42178cdacbc07c1d3ba216b52fc37

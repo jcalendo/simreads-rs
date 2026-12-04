@@ -107,12 +107,12 @@ not through zlib's `gzgets`. `simreads` reproduces it step by step:
   input and `load_rand_quality_strings` treats every non-zero return as a
   failure to open (src/RsimReads.c). `simreads` reports this as an error.
 * In Rsubread, both quality-file errors only print a message from C and
-  return. `simReads()` does not raise an R error, and the FASTQ files are
-  created but contain no reads (on macOS, with Rsubread 2.28.0 built by
-  clang, no FASTQ files were created at all; see VALIDATION.md §5). `simreads`
-  exits with status 1 instead and
-  prints the same message. This is the one place where `simreads` turns
-  silent empty output into a failure.
+  return. `simReads()` does not raise an R error and returns the
+  per-transcript table, but no FASTQ files are created (checked on Linux and
+  macOS with Rsubread 2.28.0; see VALIDATION.md §6). `simreads` exits with
+  status 1 instead, prints the same message and also creates no FASTQ files.
+  This is the one place where `simreads` turns a silent missing output into
+  a failure.
 * The embedded references for 75 and 100 bp are byte-identical copies of
   Rsubread's `inst/qualf` files (MD5s in CREDITS.md).
 * If the file holds zero strings, the quality is all `H` and no errors are
