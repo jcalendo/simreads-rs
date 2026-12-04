@@ -261,10 +261,16 @@ impl Prepared {
                 "Warning: there are {total_dup} transcripts that have replicate sequences and the wanted expression levels are non-zero. You may use scanFasta() to find their names."
             );
         }
+        let Prepared { tx, frags, quals, .. } = self;
+        let Transcripts { names, lengths, index, seq, offsets, classes } = tx;
+        // The process ends after the table is written: leave the large buffers (the
+        // sequences, the fragment table, about a million small name allocations) to the
+        // operating system instead of freeing them one by one.
+        std::mem::forget((index, seq, offsets, classes, quals, frags.transcript, frags.frag_len, frags.start));
         Ok(SimResult {
-            names: self.tx.names,
-            lengths: self.tx.lengths,
-            n_reads: self.frags.n_fragments,
+            names,
+            lengths,
+            n_reads: frags.n_fragments,
         })
     }
 }

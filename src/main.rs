@@ -141,6 +141,8 @@ fn run() -> Result<()> {
                     "Warning: {total_rep} duplicate sequences were found in the input. Please check the summary table."
                 );
             }
+            // The process ends here: let the OS reclaim the rows instead of freeing each one.
+            std::mem::forget((rows, buf));
         }
         Cmd::Sim(a) => run_sim(a)?,
         Cmd::Cite => println!("{CITATION}"),
@@ -185,10 +187,17 @@ fn run_sim(a: SimArgs) -> Result<()> {
     let stdout = std::io::stdout();
     let mut w = std::io::BufWriter::new(stdout.lock());
     w.write_all(b"TranscriptID\tLength\tNReads\n")?;
+    let mut ib = itoa::Buffer::new();
     for ((n, l), c) in res.names.iter().zip(&res.lengths).zip(&res.n_reads) {
         w.write_all(n)?;
-        writeln!(w, "\t{l}\t{c}")?;
+        w.write_all(b"\t")?;
+        w.write_all(ib.format(*l).as_bytes())?;
+        w.write_all(b"\t")?;
+        w.write_all(ib.format(*c).as_bytes())?;
+        w.write_all(b"\n")?;
     }
     w.flush()?;
+    // The process ends here: let the OS reclaim the names instead of freeing each one.
+    std::mem::forget(res);
     Ok(())
 }
