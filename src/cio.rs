@@ -184,7 +184,7 @@ impl SeekGz {
     fn open(src: Box<dyn Read + Send>) -> Result<Self> {
         let mut inf = Inflater::open(src)?;
         let (tx, rx) = std::sync::mpsc::sync_channel::<Result<Segment>>(8);
-        std::thread::spawn(move || {
+        std::thread::Builder::new().name("inflate".into()).spawn(move || {
             loop {
                 let r = inf.load_segment();
                 let end = !matches!(r, Ok(Some(_)));
@@ -197,7 +197,7 @@ impl SeekGz {
                     break;
                 }
             }
-        });
+        })?;
         Ok(SeekGz {
             segs: rx,
             seg: Vec::new(),

@@ -9,6 +9,7 @@
 use crate::cio::{AutozipReader, check_no_nul};
 use anyhow::{Result, bail};
 use md5::{Digest, Md5};
+use std::sync::{Arc, OnceLock};
 use std::collections::HashMap;
 use std::io::Write;
 use std::path::Path;
@@ -159,10 +160,10 @@ pub struct Transcripts {
     pub names: Vec<Vec<u8>>,
     pub offsets: Vec<usize>,
     pub lengths: Vec<usize>,
-    pub md5: Vec<[u8; 16]>,
-    /// Per transcript, [`FWD_CLEAN`] | [`REV_CLEAN`] bits (see [`md5_all`]); empty until computed.
+    /// Per transcript, [`FWD_CLEAN`] | [`REV_CLEAN`] bits (see [`classes_all`]); empty until computed.
     pub classes: Vec<u8>,
-    pub seq: Vec<u8>,
+    /// Shared (without copying) with the background MD5 job; see [`Md5Job`].
+    pub seq: Arc<Vec<u8>>,
 }
 
 /// The sequence has no `N`: no base of a forward read is skipped by the error model.
@@ -186,6 +187,11 @@ impl Transcripts {
     pub fn seq(&self, i: usize) -> &[u8] {
         &self.seq[self.offsets[i]..self.offsets[i] + self.lengths[i]]
     }
+
+    /// The sequence buffer while the transcripts are being built (it is not shared yet).
+    pub fn seq_mut(&mut self) -> &mut Vec<u8> {
+        Arc::get_mut(&mut self.seq).expect("sequence buffer is shared while being built")
+    }
 }
 
 /// Loads the FASTA for simulation. It accepts exactly the inputs that both
@@ -200,9 +206,8 @@ pub fn load_fasta(path: &Path, simplify: bool) -> Result<Transcripts> {
         names: vec![],
         offsets: vec![],
         lengths: vec![],
-        md5: vec![],
         classes: vec![],
-        seq: vec![],
+        seq: Arc::default(),
     };
     // Reserve the sequence buffer once instead of growing (and copying) it by doubling.
     // Only virtual memory is reserved; a failed reservation just falls back to growth.
@@ -212,7 +217,7 @@ pub fn load_fasta(path: &Path, simplify: bool) -> Result<Transcripts> {
         } else {
             m.len()
         };
-        let _ = t.seq.try_reserve(usize::try_from(est).unwrap_or(usize::MAX / 2));
+        let _ = t.seq_mut().try_reserve(usize::try_from(est).unwrap_or(usize::MAX / 2));
     }
     let mut names: HashMap<Vec<u8>, ()> = HashMap::new();
     let mut open = false;
@@ -266,7 +271,7 @@ pub fn load_fasta(path: &Path, simplify: bool) -> Result<Transcripts> {
             }
             let body = &mut line[..r - 1];
             body.make_ascii_uppercase();
-            t.seq.extend_from_slice(body);
+            t.seq_mut().extend_from_slice(body);
         }
     }
     if open {
@@ -275,24 +280,131 @@ pub fn load_fasta(path: &Path, simplify: bool) -> Result<Transcripts> {
     Ok(t)
 }
 
-/// MD5 of each (uppercased) sequence, as upstream computes it while reading, and its
-/// [`base_class`], on `threads` threads. The MD5s are used only for the duplicate-sequence
-/// warning; the classes let the read generator skip reading clean sequences.
-pub fn md5_all(t: &Transcripts, threads: usize) -> (Vec<[u8; 16]>, Vec<u8>) {
+/// Splits the transcripts into at most `parts` contiguous ranges of about equal total
+/// sequence length, so that per-byte work is balanced across threads.
+fn ranges_by_bytes(t: &Transcripts, parts: usize) -> Vec<std::ops::Range<usize>> {
     let n = t.names.len();
-    let mut md5 = vec![[0u8; 16]; n];
-    let mut classes = vec![0u8; n];
-    let chunk = n.div_ceil(threads.max(1)).max(1);
+    let total: usize = t.lengths.iter().sum();
+    let parts = parts.clamp(1, n.max(1));
+    let per = total.div_ceil(parts).max(1);
+    let mut out = Vec::with_capacity(parts);
+    let (mut lo, mut acc) = (0, 0);
+    for i in 0..n {
+        acc += t.lengths[i];
+        if acc >= per && out.len() + 1 < parts {
+            out.push(lo..i + 1);
+            lo = i + 1;
+            acc = 0;
+        }
+    }
+    if lo < n || out.is_empty() {
+        out.push(lo..n);
+    }
+    out
+}
+
+/// Runs `f(i)` for every transcript on up to `threads` threads (named `name`), in
+/// byte-balanced contiguous ranges, and collects the results in transcript order.
+fn per_transcript<T: Send + Copy + Default>(
+    t: &Transcripts,
+    threads: usize,
+    name: &str,
+    f: impl Fn(&[u8]) -> T + Sync,
+) -> Vec<T> {
+    let mut out = vec![T::default(); t.names.len()];
+    let ranges = ranges_by_bytes(t, threads);
     std::thread::scope(|sc| {
-        for (ci, (out, cls)) in md5.chunks_mut(chunk).zip(classes.chunks_mut(chunk)).enumerate() {
-            sc.spawn(move || {
-                for (k, (o, c)) in out.iter_mut().zip(cls.iter_mut()).enumerate() {
-                    let s = t.seq(ci * chunk + k);
-                    *o = Md5::digest(s).into();
-                    *c = base_class(s);
-                }
-            });
+        let mut rest = out.as_mut_slice();
+        for r in ranges {
+            let (chunk, tail) = rest.split_at_mut(r.len());
+            rest = tail;
+            let f = &f;
+            std::thread::Builder::new()
+                .name(name.into())
+                .spawn_scoped(sc, move || {
+                    for (o, i) in chunk.iter_mut().zip(r) {
+                        *o = f(t.seq(i));
+                    }
+                })
+                .expect("spawn worker thread");
         }
     });
-    (md5, classes)
+    out
+}
+
+/// The [`base_class`] of every transcript, on `threads` threads. The read generator uses
+/// the classes to skip reading clean sequences.
+pub fn classes_all(t: &Transcripts, threads: usize) -> Vec<u8> {
+    per_transcript(t, threads, "classes", base_class)
+}
+
+/// MD5 of each (uppercased) sequence, as upstream computes it while reading, on
+/// `threads` threads. The MD5s are used only for the duplicate-sequence warning.
+pub fn md5_all(t: &Transcripts, threads: usize) -> Vec<[u8; 16]> {
+    per_transcript(t, threads, "md5", |s| Md5::digest(s).into())
+}
+
+/// The MD5s of the expressed transcripts, computed in the background from the moment the
+/// FASTA is loaded. Which transcripts are expressed is known only after the fragments are
+/// drawn: from then on ([`Md5Job::set_expressed`]) unexpressed transcripts are skipped.
+/// The result is used only for the duplicate-sequence warning, which counts expressed
+/// transcripts only, so skipped entries never matter.
+pub struct Md5Job {
+    workers: Vec<std::thread::JoinHandle<Vec<(usize, [u8; 16])>>>,
+    expressed: Arc<OnceLock<Vec<bool>>>,
+}
+
+impl Md5Job {
+    pub fn start(t: &Transcripts, threads: usize) -> Md5Job {
+        let expressed: Arc<OnceLock<Vec<bool>>> = Arc::default();
+        let offsets = Arc::new(t.offsets.clone());
+        let lengths = Arc::new(t.lengths.clone());
+        let workers = ranges_by_bytes(t, threads)
+            .into_iter()
+            .map(|r| {
+                let (seq, offsets, lengths, expressed) =
+                    (Arc::clone(&t.seq), Arc::clone(&offsets), Arc::clone(&lengths), Arc::clone(&expressed));
+                std::thread::Builder::new()
+                    .name("md5".into())
+                    .spawn(move || {
+                        let mut out = Vec::with_capacity(r.len());
+                        for i in r {
+                            if expressed.get().is_some_and(|e| !e[i]) {
+                                continue;
+                            }
+                            let s = &seq[offsets[i]..offsets[i] + lengths[i]];
+                            out.push((i, Md5::digest(s).into()));
+                        }
+                        out
+                    })
+                    .expect("spawn md5 thread")
+            })
+            .collect();
+        Md5Job { workers, expressed }
+    }
+
+    /// From now on, transcripts with `expressed[i] == false` are not hashed.
+    pub fn set_expressed(&self, expressed: Vec<bool>) {
+        let _ = self.expressed.set(expressed);
+    }
+
+    /// Waits for the workers. Every transcript marked expressed has its MD5; others may
+    /// have `None`.
+    pub fn finish(self) -> anyhow::Result<Vec<Option<[u8; 16]>>> {
+        let n = self.workers.len();
+        let mut out = Vec::new();
+        for (k, w) in self.workers.into_iter().enumerate() {
+            let part = w.join().map_err(|_| anyhow::anyhow!("MD5 worker panicked"))?;
+            if k == 0 {
+                out.reserve(part.len() * n);
+            }
+            for (i, d) in part {
+                if out.len() <= i {
+                    out.resize(i + 1, None);
+                }
+                out[i] = Some(d);
+            }
+        }
+        Ok(out)
+    }
 }

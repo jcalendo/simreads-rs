@@ -852,17 +852,17 @@ fn push_i64(out: &mut Vec<u8>, v: i64, buf: &mut [u8; 24]) {
 
 /// The duplicate-sequence warning printed by `init_grc_by_file` when transcripts
 /// with identical sequences both receive reads.
-pub fn count_replicate_expressed(tx: &Transcripts, n_fragments: &[i32]) -> usize {
+pub fn count_replicate_expressed(md5s: &[Option<[u8; 16]>], n_fragments: &[i32]) -> usize {
     use std::collections::HashSet;
     let mut seen: HashSet<[u8; 16]> = HashSet::new();
     let mut total_dup = 0;
-    for (i, md5) in tx.md5.iter().enumerate() {
-        let expressed = n_fragments[i] > 0; // seq_exp = 1 + reads > 1
-        if expressed && seen.contains(md5) {
-            total_dup += 1;
+    for (i, &n) in n_fragments.iter().enumerate() {
+        if n <= 0 {
+            continue; // seq_exp = 1 + reads > 1
         }
-        if expressed {
-            seen.insert(*md5);
+        let md5 = md5s.get(i).copied().flatten().expect("MD5 of an expressed transcript");
+        if !seen.insert(md5) {
+            total_dup += 1;
         }
     }
     total_dup
@@ -939,19 +939,19 @@ mod tests {
                 names: vec![],
                 offsets: vec![],
                 lengths: vec![],
-                md5: vec![],
                 classes: vec![],
-                seq: vec![],
+                seq: Default::default(),
             };
             for i in 0..n_tx {
                 let len = rl + rnd(400) as usize;
                 t.names.push(format!("tx{i}").into_bytes());
                 t.offsets.push(t.seq.len());
                 t.lengths.push(len);
+                let seq = t.seq_mut();
                 for _ in 0..len {
                     // Some transcripts are fully clean, the others drawn from the alphabet.
                     let a: &[u8] = if i % 3 == 0 { b"ACGT" } else { alphabet };
-                    t.seq.push(a[rnd(a.len() as u64) as usize]);
+                    seq.push(a[rnd(a.len() as u64) as usize]);
                 }
             }
             t.classes = (0..n_tx).map(|i| crate::fasta::base_class(t.seq(i))).collect();

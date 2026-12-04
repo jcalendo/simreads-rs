@@ -88,26 +88,32 @@ where
         for _ in 0..n_workers {
             let dtx = done_tx.clone();
             let job_rx = Arc::clone(&job_rx);
-            sc.spawn(move || {
-                let mut w = Worker::new(level, compress);
-                loop {
-                    let batch = { job_rx.lock().unwrap().recv() };
-                    let Ok((seq, batch)) = batch else { break };
-                    if dtx.send(w.run(format, seq, batch)).is_err() {
-                        break;
+            std::thread::Builder::new()
+                .name("fastq-worker".into())
+                .spawn_scoped(sc, move || {
+                    let mut w = Worker::new(level, compress);
+                    loop {
+                        let batch = { job_rx.lock().unwrap().recv() };
+                        let Ok((seq, batch)) = batch else { break };
+                        if dtx.send(w.run(format, seq, batch)).is_err() {
+                            break;
+                        }
                     }
-                }
-            });
+                })
+                .expect("spawn worker thread");
         }
         drop(job_rx);
-        let writer = sc.spawn(move || -> Result<()> {
-            write_in_order(done_rx, &mut f1, f2.as_mut())?;
-            f1.flush()?;
-            if let Some(f) = f2.as_mut() {
-                f.flush()?;
-            }
-            Ok(())
-        });
+        let writer = std::thread::Builder::new()
+            .name("fastq-writer".into())
+            .spawn_scoped(sc, move || -> Result<()> {
+                write_in_order(done_rx, &mut f1, f2.as_mut())?;
+                f1.flush()?;
+                if let Some(f) = f2.as_mut() {
+                    f.flush()?;
+                }
+                Ok(())
+            })
+            .expect("spawn writer thread");
         // When every worker is busy and the queue is full, the producing thread processes
         // the batch itself instead of waiting.
         let mut own = Worker::new(level, compress);

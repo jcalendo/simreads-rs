@@ -1,7 +1,7 @@
 //! `simreads sim`: the equivalent of `set.seed(seed); Rsubread::simReads(...)`.
 //! Argument checks and their messages follow R/simReads.R:133-180.
 
-use crate::fasta::{Transcripts, load_fasta, md5_all};
+use crate::fasta::{Md5Job, Transcripts, classes_all, load_fasta};
 use crate::fragments::Fragments;
 use crate::fragments::{FragParams, sim_fragments};
 use crate::output::{OutputConfig, write_fastq};
@@ -234,6 +234,7 @@ pub struct Prepared {
     pub quals: Vec<Vec<u8>>,
     pub mr: MyRand,
     pub rp: ReadParams,
+    md5: Md5Job,
 }
 
 impl Prepared {
@@ -251,6 +252,16 @@ impl Prepared {
             |emit| produce_batches(mr, tx, frags, quals, rp, batch_frags, emit),
             |b: &Batch, o1, o2| format_batch(b, tx, quals, rp, o1, o2),
         )?;
+        // Upstream prints the replicate warning before it writes any read. Nothing else is
+        // printed meanwhile, so the MD5s it needs are computed in the background (see
+        // [`Md5Job`]) and the warning is printed once the reads are written: the same bytes.
+        let md5 = self.md5.finish()?;
+        let total_dup = count_replicate_expressed(&md5, &self.frags.n_fragments);
+        if total_dup > 0 {
+            eprintln!(
+                "Warning: there are {total_dup} transcripts that have replicate sequences and the wanted expression levels are non-zero. You may use scanFasta() to find their names."
+            );
+        }
         Ok(SimResult {
             names: self.tx.names,
             lengths: self.tx.lengths,
@@ -314,7 +325,10 @@ pub fn prepare(cfg: &SimConfig) -> Result<Prepared> {
     let background = std::fs::metadata(&cfg.expression_file).is_ok_and(|m| m.is_file());
     let parsed = background.then(|| {
         let path = cfg.expression_file.clone();
-        std::thread::spawn(move || parse_expression(&path))
+        std::thread::Builder::new()
+            .name("expression".into())
+            .spawn(move || parse_expression(&path))
+            .expect("spawn expression thread")
     });
     let expression = || match parsed {
         Some(h) => h.join().map_err(|_| anyhow::anyhow!("expression parser panicked"))?,
@@ -324,11 +338,16 @@ pub fn prepare(cfg: &SimConfig) -> Result<Prepared> {
     if tx.names.is_empty() {
         bail!("the FASTA file contains no transcripts");
     }
-    // The MD5s are needed only for the replicate warning, after the fragments are drawn:
-    // compute them in the background meanwhile.
-    let (quals, frags, mr, md5) = std::thread::scope(|sc| -> Result<_> {
+    // The MD5s are needed only for the replicate warning, printed after the reads are
+    // written (see [`Prepared::write`]): start them now. The base classes are needed by the
+    // read generator: compute them while the fragments are drawn.
+    let md5 = Md5Job::start(&tx, cfg.threads);
+    let (quals, frags, mr, classes) = std::thread::scope(|sc| -> Result<_> {
         let tx = &tx;
-        let md5 = sc.spawn(move || md5_all(tx, cfg.threads));
+        let classes = std::thread::Builder::new()
+            .name("classes-all".into())
+            .spawn_scoped(sc, move || classes_all(tx, cfg.threads))
+            .expect("spawn classes thread");
         let r = prepare_with_fasta(
             cfg,
             tx,
@@ -338,16 +357,11 @@ pub fn prepare(cfg: &SimConfig) -> Result<Prepared> {
             fragment_length_min,
             fragment_length_max,
         )?;
-        let md5 = md5.join().map_err(|_| anyhow::anyhow!("MD5 worker panicked"))?;
-        Ok((r.0, r.1, r.2, md5))
+        let classes = classes.join().map_err(|_| anyhow::anyhow!("base-class worker panicked"))?;
+        Ok((r.0, r.1, r.2, classes))
     })?;
-    (tx.md5, tx.classes) = md5;
-    let total_dup = count_replicate_expressed(&tx, &frags.n_fragments);
-    if total_dup > 0 {
-        eprintln!(
-            "Warning: there are {total_dup} transcripts that have replicate sequences and the wanted expression levels are non-zero. You may use scanFasta() to find their names."
-        );
-    }
+    tx.classes = classes;
+    md5.set_expressed(frags.n_fragments.iter().map(|&n| n > 0).collect());
     let rp = ReadParams {
         read_length: read_length as usize,
         paired_end: cfg.paired_end,
@@ -360,6 +374,7 @@ pub fn prepare(cfg: &SimConfig) -> Result<Prepared> {
         quals,
         mr,
         rp,
+        md5,
     })
 }
 
