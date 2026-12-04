@@ -156,10 +156,26 @@ not through zlib's `gzgets`. `simreads` reproduces it step by step:
   is also the double of the same literal in R code. Rust's correctly rounded parser
   differs for about 1 in 8,000 decimals with many digits (`589.62660889`), and a
   one-ulp difference in `mean` or `sd` can change the fragment table. R's syntax
-  applies: `Inf`, `NaN`, hex (`0x1p4`) and surrounding white space are accepted;
-  `NA` is refused. Checked against 130,020 `as.numeric()` values (`ref_rmath.R`
+  applies: `Inf`, `NaN`, hex (`0x1p4`), leading white space and trailing white
+  space (`isBlankString()`: in a UTF-8 locale also Unicode spaces such as U+3000)
+  are accepted; `NA` is refused. Checked against 130,020 `as.numeric()` values (`ref_rmath.R`
   section 11, `cargo test literal_matches_as_numeric`).
-* `library.size` and `read.length` are rounded with `as.integer(x + 0.5)`.
+* `library.size` and `read.length` are rounded with `as.integer(x + 0.5)`. A
+  value that is NA after that (NaN, ±Inf, outside the int range) makes R's next
+  `if()` stop with "missing value where TRUE/FALSE needed"; so does a NaN
+  `fragment.length.min`, `max` or `mean`, each at the `if()` that first reads it
+  (a `min` below `read.length` is reported before a NaN `max`). `simreads` gives
+  the same message, with the argument in parentheses.
+* `transcript.file` and `quality.reference` (when used) go through
+  `.check_and_NormPath(mustWork = TRUE)`: `normalizePath()` (`~` expanded, then
+  `realpath()`) stops R with `path[1]="<path>": <strerror>` for a path that does
+  not resolve, at the point R reaches it (`transcript.file` before
+  `scanFasta()`, `quality.reference` after the `strandSpecific` check);
+  `output.prefix` is normalized without `mustWork`. Paths with a tab, `\026` or
+  `\027`, or 990 characters or more after normalization, stop R with Rsubread's
+  messages; `simreads` checks the same. The C code gets the normalized path, so
+  its "cannot open reference quality file" message shows the absolute path.
+  The `scan` subcommand normalizes its FASTA path as `scanFasta()` does.
 * `fragment.length.min`/`max` may be fractional: R checks them as given
   (`min < read.length`, `min > max`), and `.simFragments()` then truncates them
   with `as.integer()`. A value that is NA after `as.integer()` (non-finite or
@@ -177,7 +193,10 @@ not through zlib's `gzgets`. `simreads` reproduces it step by step:
   `.simFragments()` gives NA fragment lengths and start positions, and
   `.C()` refuses them: "NAs in foreign function call (arg 6)". `simreads`
   stops with that message.
-* Errors come in R's order: R-level checks, then `scanFasta()`, then
+* Errors come in R's order: the expression table (the harness reads it with
+  `read.delim()` before `simReads()` runs, so a missing or unreadable table,
+  including a FIFO or `/dev/stdin`, is checked first), R-level checks, the
+  paths, then `scanFasta()`, then
   `.simFragments()` and `.C()`'s argument check, and only then the C code,
   which reads the quality reference (so a bad quality file is reported only
   when everything before it succeeds).
@@ -206,7 +225,10 @@ and does not guess:
 * A transcript name that R's `read.delim` (with `sep="\t"`, `quote="\""`)
   would mangle or coerce. This covers any name containing `"`, a tab, `\r`
   (for example from CRLF files) or a line break (a header line `>` alone
-  followed by another header gives the name `"\n>b"`; R crashes on it), and
+  followed by another header gives the name `"\n>b"`; R crashes on it), a
+  UTF-8 byte-order mark at the start of the first name (`read.delim()`'s data
+  `scan()` drops it, so R looks for another name and crashes; `type.convert()`
+  is checked on the name without it, as R sees it), and
   any set of names that `type.convert()` turns into a logical, integer, double
   or complex column. Rsubread then passes mangled or non-character names to C,
   which is undefined behaviour (R aborts in testing). Which name sets are

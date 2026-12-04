@@ -7,6 +7,54 @@ the pinned Rsubread version.
 
 ## [Unreleased]
 
+### Fixed (R compatibility)
+
+Inputs that R handles in a well-defined way are now emulated instead of refused, and
+where R stops with an error, `simreads` stops with R's message, in R's order. Each was
+reproduced in R 4.6.2 / Rsubread 2.28.0 first (docs/FIDELITY.md §5a, §7):
+
+- A transcript named `NA` is accepted (R passes it to C as the string `"NA"`).
+- Transcript names that are not UTF-8 are accepted where R never decodes them, and
+  refused with R's `invalid multibyte string at '<e9>tx'` where `type.convert()` does
+  (a port of `isBlankString()` with glibc's UTF-8 `mbrtowc()` and `iswspace()`,
+  `src/rmath/mbcs.rs`). Unicode spaces such as U+3000 now count as blank, as in R,
+  both in names and after numbers in the expression table.
+- Sequence bytes >= 0x80 are accepted for single-end reads with `strandSpecific = 1`,
+  which Rsubread never reverse-complements.
+- A transcript name containing a line break (a header `>` alone followed by another
+  header) is refused with a clear message (Rsubread crashes); before, the run failed
+  later with a misleading "not in the FASTA file".
+- `fragment.length.sd` of 0, ±Inf or NaN, an infinite mean or an infinite expression
+  level: R's "NA in probability vector", reached by the same arithmetic (they were
+  refused up front with another message). A negative sd works as |sd|, as in R.
+- `fragment.length.min`/`max` that are NA after `as.integer()`: R's
+  `'from'`/`'to' must be a finite number`.
+- NA fragment lengths from `.simFragments()`'s short-transcript loop: R's
+  `NAs in foreign function call (arg 6)`.
+- Numeric arguments are parsed with R's `R_strtod` (as `as.numeric()` or an R literal
+  would read them), not Rust's correctly rounded parser, which gives a different double
+  for about 1 in 8,000 long decimals (e.g. `--fragment-length-mean 589.62660889`).
+- Trailing Unicode white space after a numeric argument (U+3000, U+2003) is accepted,
+  as `as.numeric()` does; `--library-size` and `--read-length` accept negative values
+  (R's own range errors follow).
+- NA after `as.integer(x + 0.5)` for `library.size`/`read.length`, and a NaN
+  `fragment.length.min`/`max`/`mean`, give R's "missing value where TRUE/FALSE needed",
+  each at the check where R stops (a `min` below `read.length` before a NaN `max`).
+- Paths follow `.check_and_NormPath()`: a `transcript.file` or `quality.reference`
+  that does not resolve gives `normalizePath()`'s `path[1]="...": No such file or
+  directory` (or `Not a directory`, ...) where R stops; tabs, `\026`/`\027` and paths of
+  990+ characters are refused with Rsubread's messages; the quality-file message shows
+  the normalized path, as the C code gets it; `~` is expanded.
+- The expression table is always read first, as the harness's `read.delim()` does: a
+  missing table, a directory, or negative/all-zero levels in a FIFO are no longer
+  reported after argument or FASTA errors.
+- A UTF-8 byte-order mark at the start of the first transcript name (which
+  `read.delim()` strips in `scanFasta()`, after which Rsubread crashes) is refused.
+- The quality reference is read after the fragments are simulated, as Rsubread's C code
+  does, so a bad quality file is reported only when R would get that far; a quality
+  string without `\n` is refused only after the whole file loads (R reports a later
+  wrong-length chunk first, e.g. 249-byte lines at read length 249).
+
 ### Changed
 
 - The default `--compression-level` is now 5 (was 6). libdeflate level 5 gives files
@@ -16,6 +64,23 @@ the pinned Rsubread version.
   Use `--compression-level 6` for the previous files.
 
 ### Added
+
+- `tests/validation/run_compat.sh`: 189 differential cases at the edges of
+  `simReads()`: CRLF FASTA, 19 transcript-name sets, a fragment-length sweep, short
+  transcripts, quality-file quirks, argument boundaries, gzip containers and the
+  empty-line merge corpus in simulations.
+- Fuzzers: `ref_frag_fuzz.R` (1,500 seeded `.simFragments()` cases, checked by
+  `cargo test`) and `fuzz_sim.py` (end-to-end random FASTA, levels, quality files and
+  arguments through `diff_sim.sh`; 500 cases per run).
+- `rmultinom` reference vectors on which a double-precision division instead of R's
+  long double picks the other `rbinom` algorithm; the known mutation gap is closed.
+- `ref_rmath.R`: `type.convert()` and numeric-field corpora with invalid UTF-8 and
+  Unicode white space (20,000 name sets, 4,966 fields).
+- Harness: `diff_scan.sh` requires R's error line in a both-error case and fails on
+  `ref_scan.R`'s NOTE; `diff_sim.sh` compares the replicate-sequence warning; each
+  run logs the R build and the `simreads` revision.
+- `tests/validation/profile_report.py` (per-function CPU from a samply profile) and
+  `perf_ab.sh` (interleaved A/B timing of two binaries).
 
 - Test harness: a case where R and `simreads` both fail now passes only if it names
   the expected error on each side (`rerr=`/`serr=` in `diff_sim.sh`); before, any

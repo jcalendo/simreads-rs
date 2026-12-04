@@ -109,6 +109,7 @@ with open(os.path.join(out, "frag_zero.tsv"), "wb") as f:
 with open(os.path.join(out, "frag_neg.tsv"), "wb") as f:
     f.write(b"".join(b"f%d_%d\t%s\n" % (i, L, b"-1" if i == 3 else b"1") for i, L in enumerate(frag_lens)))
 names_case("n_latin1_long", [b"\xe9abcdefghij\xe4\xb8\xadxyz", b"tx1"])
+names_case("n_bom", [b"\xef\xbb\xbftx1", b"tx2", b"tx3"])
 names_case("n_latin1_budget", [b"\xe9abc\xf0\x9f\x98\x80x\xc2", b"tx1"])
 
 # E. Quality references. Rsubread reads them with autozip_gets(fp, buf, 250); a plain

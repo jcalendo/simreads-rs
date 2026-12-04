@@ -127,7 +127,7 @@ echo "== H. error order (two problems: the one R reaches first must be reported)
 mf="Mean fragment length must be >= 1"; ssm="strandSpecific must be 0, 1 or 2"; zero="expression levels are all zero"
 run ord_maxna_mean   $(F frag) seed=801 max=3e9 mean=0.5 lib=100 "rerr=$mf" "serr=$mf"
 run ord_maxna_ss     $(F frag) seed=802 max=3e9 ss=3 lib=100 "rerr=$ssm" "serr=$ssm"
-run ord_maxna_qpath  $(F frag) seed=803 max=3e9 qref=$I/missing.txt lib=100 "rerr=No such file|does not exist" "serr=cannot open reference quality file"
+run ord_maxna_qpath  $(F frag) seed=803 max=3e9 qref=$I/missing.txt lib=100 "rerr=path\[1\]=.*missing.txt.*No such file" "serr=path\[1\]=.*missing.txt.*No such file"
 run ord_maxna_rl150  $(F frag) seed=804 max=3e9 rl=150 min=150 lib=100 "rerr=neither 100-bp nor 75-bp" "serr=neither 100-bp nor 75-bp"
 run ord_zero_lib0    fasta=$I/frag.fa expr=$I/frag_zero.tsv seed=805 lib=0 "rerr=$zero" "serr=$zero"
 run ord_neg_rl0      fasta=$I/frag.fa expr=$I/frag_neg.tsv seed=806 rl=0 "rerr=Negative expression values" "serr=Negative expression values"
@@ -148,6 +148,39 @@ for c in n_latin1_long n_latin1_budget; do
   if [ -n "$r" ] && LC_ALL=C grep -aqF -- "$r" "$O/sim/msg_$c.rs.log"; then echo "PASS  msg_bytes_$c  (same message bytes)"; pass=$((pass+1))
   else echo "FAIL  msg_bytes_$c  (R '$r', simreads '$(head -c 200 "$O/sim/msg_$c.rs.log")')"; fail=$((fail+1)); fi
 done
+
+echo "== I. paths and argument values (R's .check_and_NormPath(), as.numeric() and if())"
+# the expression table is read (by the harness's read.delim()) before simReads() runs
+run ord_expr_missing_lib0   fasta=$I/frag.fa expr=$I/nope.tsv seed=820 lib=0 "rerr=cannot open" "serr=cannot read expression file"
+run ord_expr_missing_nofa   fasta=$I/nope.fa expr=$I/nope.tsv seed=821 lib=100 "rerr=cannot open" "serr=cannot read expression file"
+run ord_expr_dir_lib0       fasta=$I/frag.fa expr=$I seed=822 lib=0 "rerr=cannot open" "serr=cannot read expression file"
+# normalizePath(mustWork = TRUE) stops R before scanFasta() and before .simFragments()
+run path_fasta_missing      fasta=$I/nope.fa expr=$I/frag.tsv seed=823 lib=100 'rerr=path\[1\]=".*/nope.fa": No such file or directory' 'serr=path\[1\]=".*/nope.fa": No such file or directory'
+run path_fasta_notdir       fasta=$I/frag.fa/x.fa expr=$I/frag.tsv seed=824 lib=100 'rerr=path\[1\]=".*/x.fa": Not a directory' 'serr=path\[1\]=".*/x.fa": Not a directory'
+run path_fasta_dotdot       fasta=$I/../in/./frag.fa expr=$I/frag.tsv seed=825 lib=2000 pe=1
+# the C code prints the normalized (absolute, '..' resolved) quality path
+cp "$I/q_rl75_one.txt" "$I/q_noperm.txt"; chmod 000 "$I/q_noperm.txt"
+printf '\x1f\x8bABC\n' > "$I/q_gzbad.txt"
+for q in q_noperm q_gzbad; do
+  run "path_$q" $(F frag) seed=826 qref=$I/../in/$q.txt lib=100 "rerr=cannot open reference quality file '$(cd "$I" && pwd -P)/$q.txt'" "serr=cannot open reference quality file '$(cd "$I" && pwd -P)/$q.txt'"
+done
+# NA after as.integer(x + 0.5), NaN: R's if() stops with "missing value where TRUE/FALSE needed"
+na="missing value where TRUE/FALSE needed"
+run na_lib_inf     $(F frag) seed=827 lib=Inf "rerr=$na" "serr=$na \(library.size"
+run na_lib_m3e9    $(F frag) seed=827 lib=-3e9 "rerr=$na" "serr=$na \(library.size"
+run lib_neg        $(F frag) seed=827 lib=-5 "rerr=At least one read" "serr=At least one read"
+run rl_neg         $(F frag) seed=827 rl=-1 lib=100 "rerr=read length must be between" "serr=read length must be between"
+run na_rl_nan      $(F frag) seed=827 rl=NaN lib=100 "rerr=$na" "serr=$na \(read.length"
+run na_rl_3e9      $(F frag) seed=827 rl=3e9 lib=100 "rerr=$na" "serr=$na \(read.length"
+run ord_min_lt_rl_maxnan $(F frag) seed=828 min=50 max=NaN lib=100 "rerr=minimum fragment length cannot be lower" "serr=minimum fragment length cannot be lower"
+run ord_maxnan_meannan   $(F frag) seed=828 max=NaN mean=NaN lib=100 "rerr=$na" "serr=$na \(fragment.length.min > fragment.length.max"
+# as.numeric() takes these: Unicode white space after the number, hex, leading space
+run num_unicode_space $(F frag) seed=829 lib=2000 "mean=180　" "sd=40 " "max=500 " pe=1
+run num_hex           $(F frag) seed=830 lib=0x7d0 rl=0x4b min=0x4b sd=0x1.4p5
+run num_long_decimal  $(F frag) seed=831 lib=3000 mean=589.62660889 sd=126.919041 max=2000 pe=1
+# read.delim() drops a UTF-8 byte-order mark at the start of the first name; Rsubread then
+# cannot find that transcript and crashes
+run n_bom             $(F n_bom) seed=832 lib=100 "rerr=$assert" "serr=byte-order mark"
 
 echo "== G. gzip containers"
 for f in gz_stored gz_sync gz_full gz_empty_first gz_empty_mid gz_empty_last gz_split_midline gz_header; do

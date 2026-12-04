@@ -49,14 +49,65 @@ pub struct SimResult {
 /// `as.integer(x + 0.5)` as simReads applies it to non-integer `library.size`/`read.length`.
 /// It equals `x` for integral `x`, so it is applied unconditionally.
 fn r_round_int(x: f64, what: &str) -> Result<i32> {
-    if !x.is_finite() {
-        bail!("invalid {what}: {x}");
-    }
     let v = x + 0.5;
-    if v >= 2147483648.0 || v <= -2147483649.0 {
-        bail!("invalid {what}: {x} (NA in R)");
+    // as.integer() gives NA for NaN, ±Inf and values outside the int range; R's next
+    // `if()` then stops
+    if !(v > -2147483649.0 && v < 2147483648.0) {
+        bail!("missing value where TRUE/FALSE needed ({what} = {x} is NA after as.integer({what} + 0.5))");
     }
     Ok(v.trunc() as i32)
+}
+
+/// Rsubread's `.check_and_NormPath(path, mustWork)` (R/featureCounts.R): R's
+/// `normalizePath()` (`~` expanded, then `realpath()`), then checks on the result. With
+/// `must_work`, a path `realpath()` fails on stops R with `normalizePath()`'s message;
+/// without, such a path is kept as given.
+pub fn check_and_norm_path(path: &Path, must_work: bool, opt: &str) -> Result<PathBuf> {
+    use std::os::unix::ffi::OsStrExt;
+    let raw = path.as_os_str().as_bytes();
+    let expanded = match raw {
+        [b'~'] => std::env::var_os("HOME").map(PathBuf::from),
+        [b'~', b'/', rest @ ..] => {
+            std::env::var_os("HOME").map(|h| PathBuf::from(h).join(std::ffi::OsStr::from_bytes(rest)))
+        }
+        _ => None,
+    }
+    .unwrap_or_else(|| path.to_path_buf());
+    let rv = match std::fs::canonicalize(&expanded) {
+        Ok(p) => p,
+        Err(e) if must_work => {
+            // io::Error's text is strerror() plus " (os error N)"
+            let msg = e.to_string();
+            let msg = msg.rsplit_once(" (os error").map_or(msg.as_str(), |m| m.0).to_string();
+            bail!("path[1]=\"{}\": {msg}", path.display());
+        }
+        Err(_) => path.to_path_buf(),
+    };
+    let b = rv.as_os_str().as_bytes();
+    if b.contains(&0x17) {
+        bail!(
+            "Error: the file path to '{opt}' contains the internal splitor of featureCounts (\\027). The \\027 character is unallowd in the file names or in the paths."
+        );
+    }
+    if b.contains(&b'\t') {
+        bail!(
+            "Error: the file path to '{opt}' contains <TAB> character(s). The TAB character is unallowd in the file names or in the paths."
+        );
+    }
+    if b.contains(&0x16) {
+        bail!(
+            "Error: the file path to '{opt}' contains the internal splitor of featureCounts (\\026). The \\026 character is unallowd in the file names or in the paths."
+        );
+    }
+    // nchar() counts characters (UTF-8); bytes that are not UTF-8 stop R's nchar() instead
+    let nchar = std::str::from_utf8(b).map_or(b.len(), |t| t.chars().count());
+    if nchar >= 990 {
+        bail!(
+            "Error: the file name and path of {opt} is longer than 990 bytes. Beaware that all the file names are normalized to include the full path to the original file. The value is '{}'",
+            rv.display()
+        );
+    }
+    Ok(rv)
 }
 
 /// Reads the expression TSV: `TranscriptID<TAB>level`.
@@ -211,13 +262,26 @@ pub fn check_names_survive_read_delim(names: &[Vec<u8>]) -> Result<()> {
             );
         }
     }
-    let refs: Vec<&[u8]> = names.iter().map(|n| n.as_slice()).collect();
+    // read.delim() reads the header line, then scan()s the rows; that scan() drops a UTF-8
+    // byte-order mark at its first byte, the start of the first transcript name.
+    let bom = names.first().and_then(|n| n.strip_prefix(b"\xef\xbb\xbf"));
+    let mut refs: Vec<&[u8]> = names.iter().map(|n| n.as_slice()).collect();
+    if let Some(stripped) = bom {
+        refs[0] = stripped;
+    }
     let ty = type_convert(&refs).map_err(NameNotDecodable)?;
     if ty != RType::Character {
         bail!(
             "R's read.delim() would read these transcript names as {ty:?}, not as text (type.convert), \
              and Rsubread's simReads() would then pass them to C as strings, which is undefined behaviour; \
              not supported. Rename the transcripts (for example with a letter prefix)."
+        );
+    }
+    if bom.is_some() {
+        bail!(
+            "the first transcript name starts with a UTF-8 byte-order mark (EF BB BF), which R's read.delim() \
+             removes in scanFasta(): Rsubread's simReads() then cannot find that transcript in the FASTA file \
+             (it crashes); not supported. Remove the byte-order mark."
         );
     }
     Ok(())
@@ -249,6 +313,9 @@ impl std::error::Error for NameNotDecodable {}
 
 /// Everything computed before any output is written.
 pub struct Prepared {
+    /// output.prefix after `.check_and_NormPath(mustWork = FALSE)`: the prefix the C
+    /// code writes to.
+    pub output_prefix: PathBuf,
     pub tx: Transcripts,
     pub frags: crate::fragments::Fragments,
     pub quals: Vec<Vec<u8>>,
@@ -315,6 +382,7 @@ pub fn prepare(cfg: &SimConfig) -> Result<Prepared> {
     //  1. the expression levels (here: reading the table, as the harness's read.delim()
     //     does before simReads() runs; then negative or all-zero levels);
     //  2. library.size, read.length, the fragment-length arguments;
+    //  2a. the paths of transcript.file and output.prefix (.check_and_NormPath());
     //  3. scanFasta() (the FASTA checks, then type.convert() of the names);
     //  4. the levels' match to the transcripts (simReads()'s length check);
     //  5. strandSpecific; 6. the quality reference's path;
@@ -325,7 +393,10 @@ pub fn prepare(cfg: &SimConfig) -> Result<Prepared> {
     // when something fails before step 1 would have been reached.
     let mut expr = ExpressionFile::start(&cfg.expression_file);
     let (library_size, read_length) = check_arguments(cfg).map_err(|e| expr.r_first(e))?;
-    let mut tx = load_fasta(&cfg.transcript_file, cfg.simplify_transcript_names)
+    let (fasta_path, output_prefix) = check_and_norm_path(&cfg.transcript_file, true, "transcript.file")
+        .and_then(|f| Ok((f, check_and_norm_path(&cfg.output_prefix, false, "output.prefix")?)))
+        .map_err(|e| expr.r_first(e))?;
+    let mut tx = load_fasta(&fasta_path, cfg.simplify_transcript_names)
         .and_then(|tx| {
             if tx.names.is_empty() {
                 bail!("the FASTA file contains no transcripts");
@@ -372,6 +443,7 @@ pub fn prepare(cfg: &SimConfig) -> Result<Prepared> {
         truth_in_read_names: cfg.truth_in_read_names,
     };
     Ok(Prepared {
+        output_prefix,
         tx,
         frags,
         quals,
@@ -418,25 +490,32 @@ fn check_arguments(cfg: &SimConfig) -> Result<(i32, i32)> {
         bail!("The read length must be between 1 and 250.");
     }
     // R compares the values as given; .simFragments() truncates them with as.integer().
+    // (each `if()` on a NaN stops R with "missing value where TRUE/FALSE needed")
     let (fmin, fmax) = (cfg.fragment_length_min, cfg.fragment_length_max);
-    if fmin.is_nan() || fmax.is_nan() {
-        bail!("missing value where TRUE/FALSE needed (fragment.length.min/max)");
+    if fmin.is_nan() {
+        bail!("missing value where TRUE/FALSE needed (fragment.length.min < read.length)");
     }
     if fmin < read_length as f64 {
         bail!("The minimum fragment length cannot be lower than the output read length.");
     }
+    if fmax.is_nan() {
+        bail!("missing value where TRUE/FALSE needed (fragment.length.min > fragment.length.max)");
+    }
     if fmin > fmax {
         bail!("Maximum fragment length must be greater than or equal to the minimum fragment length.");
     }
-    if !(cfg.fragment_length_mean >= 1.) {
+    if cfg.fragment_length_mean.is_nan() {
+        bail!("missing value where TRUE/FALSE needed (fragment.length.mean < 1)");
+    }
+    if cfg.fragment_length_mean < 1. {
         bail!("Mean fragment length must be >= 1");
     }
     Ok((library_size, read_length))
 }
 
-/// The expression table, parsed in the background while the FASTA loads (a regular file
-/// only: anything else, such as a FIFO, is read only when needed, after the FASTA checks,
-/// because reading it may never end).
+/// The expression table, parsed in the background while the FASTA loads. Its errors come
+/// first, as the harness's `read.delim()` reads it before `simReads()` runs (a FIFO that
+/// never ends blocks here as it would block R).
 struct ExpressionFile<'a> {
     path: &'a Path,
     handle: Option<std::thread::JoinHandle<Result<ParsedExpression>>>,
@@ -445,13 +524,13 @@ struct ExpressionFile<'a> {
 
 impl<'a> ExpressionFile<'a> {
     fn start(path: &'a Path) -> Self {
-        let handle = std::fs::metadata(path).is_ok_and(|m| m.is_file()).then(|| {
-            let p = path.to_path_buf();
+        let p = path.to_path_buf();
+        let handle = Some(
             std::thread::Builder::new()
                 .name("expression".into())
                 .spawn(move || parse_expression(&p))
-                .expect("spawn expression thread")
-        });
+                .expect("spawn expression thread"),
+        );
         ExpressionFile {
             path,
             handle,
@@ -472,7 +551,6 @@ impl<'a> ExpressionFile<'a> {
 
     /// The error R reports before any other: the table cannot be read, a value is not a
     /// number, or the levels are negative or all zero. None if the table is fine.
-    /// Consulted only for a regular file (see the type's documentation).
     fn level_error(&mut self) -> Option<anyhow::Error> {
         if self.handle.is_none() && self.parsed.is_none() {
             return None;
@@ -524,13 +602,13 @@ impl<'a> ExpressionFile<'a> {
 /// The part of [`prepare`] that runs while the MD5s and base classes are computed:
 /// matching the levels, the remaining argument checks, `.simFragments()` and seeding
 /// `myrand`. Returns the quality reference to read, the fragments and `myrand`.
-fn prepare_with_fasta<'c>(
-    cfg: &'c SimConfig,
+fn prepare_with_fasta(
+    cfg: &SimConfig,
     tx: &Transcripts,
     expression: ExpressionFile,
     library_size: i32,
     read_length: i32,
-) -> Result<(QualitySource<'c>, Fragments, MyRand)> {
+) -> Result<(QualitySource, Fragments, MyRand)> {
     let expr = match_expression(expression.take()?, tx)?;
     // For a table that was not read in the background, R's first checks come here.
     let min_e = expr.iter().cloned().fold(f64::INFINITY, f64::min);
@@ -549,11 +627,7 @@ fn prepare_with_fasta<'c>(
     // `.simFragments()`; the C code reads the file after `.C()` has checked its arguments.
     let qsrc = if cfg.simulate_sequencing_error {
         match &cfg.quality_reference {
-            Some(p) => {
-                std::fs::metadata(p)
-                    .map_err(|_| anyhow::anyhow!("Error: cannot open reference quality file '{}'", p.display()))?;
-                QualitySource::File(p)
-            }
+            Some(p) => QualitySource::File(check_and_norm_path(p, true, "quality.reference")?),
             None => match read_length {
                 75 => QualitySource::Embedded(QUAL_75),
                 100 => QualitySource::Embedded(QUAL_100),

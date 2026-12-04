@@ -62,10 +62,10 @@ struct SimArgs {
           value_parser = clap::value_parser!(i32).range(-2147483647..=2147483647))]
     seed: i32,
     /// Number of reads/fragments [library.size]
-    #[arg(long, default_value_t = 1e5, value_parser = r_number)]
+    #[arg(long, default_value_t = 1e5, allow_hyphen_values = true, value_parser = r_number)]
     library_size: f64,
     /// Read length [read.length]
-    #[arg(long, default_value_t = 75.0, value_parser = r_number)]
+    #[arg(long, default_value_t = 75.0, allow_hyphen_values = true, value_parser = r_number)]
     read_length: f64,
     /// Put transcript name and position(s) in read names [truth.in.read.names]
     #[arg(long)]
@@ -119,8 +119,10 @@ struct SimArgs {
 /// 589.62660889), and so could give other fragment lengths than the same call in R.
 fn r_number(s: &str) -> std::result::Result<f64, String> {
     let (v, end) = simreads::rmath::strtod::r_strtod(s.as_bytes(), false);
+    // String2Real(): what follows must be blank (isBlankString(): in a UTF-8 locale, also
+    // Unicode white space such as U+3000)
     let rest = &s.as_bytes()[end..];
-    if s.trim().is_empty() || end == 0 || !rest.iter().all(|&c| simreads::rmath::strtod::isspace(c)) {
+    if end == 0 || simreads::rmath::mbcs::is_blank_string(rest) != Ok(true) {
         return Err(format!("'{s}' is not a number (R's as.numeric() gives NA)"));
     }
     Ok(v)
@@ -149,6 +151,8 @@ fn run() -> Result<()> {
             quiet,
             output,
         } => {
+            // scanFasta() normalizes the path first (.check_and_NormPath(mustWork = TRUE))
+            let transcript_file = sim::check_and_norm_path(&transcript_file, true, "transcript.file")?;
             let rows = fasta::scan_fasta(&transcript_file, simplify_transcript_names)?;
             let mut buf = Vec::new();
             let total_rep = fasta::write_summary(&rows, &mut buf)?;
@@ -197,8 +201,9 @@ fn run_sim(a: SimArgs) -> Result<()> {
         compress: !a.no_compress,
     };
     let prepared = sim::prepare(&cfg)?;
+    let prefix = prepared.output_prefix.clone();
     let res = prepared.write(&simreads::output::OutputConfig {
-        prefix: &cfg.output_prefix,
+        prefix: &prefix,
         paired: cfg.paired_end,
         compress: cfg.compress,
         threads: cfg.threads,
