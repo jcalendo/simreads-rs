@@ -79,4 +79,9 @@ w("space_pipe_names.fa", ">a b|c\nACGT\n>d|e f\nGG\n> lead\nTT\n>tab\tname\nCC\n
 w("quote_names.fa", '>a"b\nACGT\n>c\nGG\n')
 w("numeric_names.fa", ">1\nACGT\n>2\nGGCC\n")
 w("utf8_lower.fa", ">é\nacgtñ\n")
+# 4. after the line-width error (Rsubread closes the open transcript: a second error when it
+# has no sequence yet); a gzip file whose first deflate block is corrupt (seekgz_open() fails)
+w("lw_noseq.fa", ">a\n" + "A" * 1200 + "\n")
+w("lw_after_seq.fa", ">a\nACGT\n>b\nACGT\n" + "A" * 1200 + "\n")
+w("gz_corrupt_start.fa.gz", b"\x1f\x8b\x08\x00\x00\x00\x00\x00\x00\x03garbagegarbage")
 print("ok")

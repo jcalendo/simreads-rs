@@ -92,8 +92,13 @@ pub fn load_quality_strings(src: QualitySource, read_length: usize) -> Result<Ve
         // Rsubread loads no strings (all qualities 'H', no sequencing errors).
         QualitySource::File(p) if p.is_dir() => return Ok(Vec::new()),
         QualitySource::File(p) => {
-            let rd = AutozipReader::open(&p)
-                .map_err(|_| anyhow::anyhow!("Error: cannot open reference quality file '{}'", p.display()))?;
+            let rd = AutozipReader::open(&p).map_err(|e| {
+                anyhow::anyhow!(
+                    "{}Error: cannot open reference quality file '{}'",
+                    crate::cio::inflate_lines(&e),
+                    p.display()
+                )
+            })?;
             if rd.is_gzip() {
                 // Upstream: `ret = autozip_open(...); if(ret) error` -- autozip_open returns 1 for
                 // gzip input, so Rsubread rejects gzipped quality files and silently writes no reads.

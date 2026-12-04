@@ -52,36 +52,83 @@ fn r_round_int(x: f64, what: &str) -> Result<i32> {
     let v = x + 0.5;
     // as.integer() gives NA for NaN, ±Inf and values outside the int range; R's next
     // `if()` then stops
-    if !(v > -2147483649.0 && v < 2147483648.0) {
+    // (R_IntegerFromReal: NA for NaN, x >= 2^31 or x <= -2^31, which is NA_integer_)
+    if !(v > -2147483648.0 && v < 2147483648.0) {
         bail!("missing value where TRUE/FALSE needed ({what} = {x} is NA after as.integer({what} + 0.5))");
     }
     Ok(v.trunc() as i32)
 }
 
-/// Rsubread's `.check_and_NormPath(path, mustWork)` (R/featureCounts.R): R's
-/// `normalizePath()` (`~` expanded, then `realpath()`), then checks on the result. With
-/// `must_work`, a path `realpath()` fails on stops R with `normalizePath()`'s message;
-/// without, such a path is kept as given.
-pub fn check_and_norm_path(path: &Path, must_work: bool, opt: &str) -> Result<PathBuf> {
-    use std::os::unix::ffi::OsStrExt;
-    let raw = path.as_os_str().as_bytes();
-    let expanded = match raw {
-        [b'~'] => std::env::var_os("HOME").map(PathBuf::from),
-        [b'~', b'/', rest @ ..] => {
-            std::env::var_os("HOME").map(|h| PathBuf::from(h).join(std::ffi::OsStr::from_bytes(rest)))
-        }
-        _ => None,
+/// R's `path.expand()` on Unix (R 4.6.2 `R_ExpandFileName_unix`): `~` or `~/...` takes
+/// `$HOME` (even an empty one; `getpwuid()`'s directory if HOME is unset), `~user` or
+/// `~user/...` that user's directory (`getpwnam()`); anything else, or an unknown user,
+/// is kept as given. The home directory and the rest are concatenated as strings.
+pub fn r_path_expand(path: &[u8]) -> Vec<u8> {
+    if path.first() != Some(&b'~') {
+        return path.to_vec();
     }
-    .unwrap_or_else(|| path.to_path_buf());
+    let slash = path[1..].iter().position(|&c| c == b'/').map(|k| k + 1);
+    let (user, rest) = match slash {
+        Some(k) => (&path[1..k], &path[k..]),
+        None => (&path[1..], &b""[..]),
+    };
+    // getpwuid()/getpwnam(): the user's home directory from the system's user database
+    let pw_dir = |pw: *mut libc::passwd| -> Option<Vec<u8>> {
+        // Safety: a non-null result points to a valid passwd record with a C string
+        // pw_dir, which is copied before any other call that could overwrite it.
+        (!pw.is_null()).then(|| unsafe { std::ffi::CStr::from_ptr((*pw).pw_dir) }.to_bytes().to_vec())
+    };
+    let home = if user.is_empty() {
+        match std::env::var_os("HOME") {
+            Some(h) => Some(std::os::unix::ffi::OsStringExt::into_vec(h)),
+            None => pw_dir(unsafe { libc::getpwuid(libc::getuid()) }),
+        }
+    } else {
+        std::ffi::CString::new(user)
+            .ok()
+            .and_then(|u| pw_dir(unsafe { libc::getpwnam(u.as_ptr()) }))
+    };
+    match home {
+        Some(mut h) => {
+            h.extend_from_slice(rest);
+            h
+        }
+        None => path.to_vec(),
+    }
+}
+
+/// An error whose message may hold bytes that are not UTF-8 (R prints a file name's bytes
+/// as they are): `main` writes it to standard error unchanged.
+#[derive(Debug)]
+pub struct RawMessage(pub Vec<u8>);
+
+impl std::fmt::Display for RawMessage {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(&String::from_utf8_lossy(&self.0))
+    }
+}
+
+impl std::error::Error for RawMessage {}
+
+/// Rsubread's `.check_and_NormPath(path, mustWork)` (R/featureCounts.R): R's
+/// `normalizePath()` (`path.expand()`, then `realpath()`), then checks on the result. With
+/// `must_work`, a path `realpath()` fails on stops R with `normalizePath()`'s message;
+/// without, the expanded path is kept.
+pub fn check_and_norm_path(path: &Path, must_work: bool, opt: &str) -> Result<PathBuf> {
+    use std::os::unix::ffi::{OsStrExt, OsStringExt};
+    let expanded = PathBuf::from(std::ffi::OsString::from_vec(r_path_expand(path.as_os_str().as_bytes())));
     let rv = match std::fs::canonicalize(&expanded) {
         Ok(p) => p,
         Err(e) if must_work => {
             // io::Error's text is strerror() plus " (os error N)"
             let msg = e.to_string();
-            let msg = msg.rsplit_once(" (os error").map_or(msg.as_str(), |m| m.0).to_string();
-            bail!("path[1]=\"{}\": {msg}", path.display());
+            let msg = msg.rsplit_once(" (os error").map_or(msg.as_str(), |m| m.0);
+            let mut m = b"path[1]=\"".to_vec();
+            m.extend_from_slice(expanded.as_os_str().as_bytes());
+            m.extend_from_slice(format!("\": {msg}").as_bytes());
+            return Err(RawMessage(m).into());
         }
-        Err(_) => path.to_path_buf(),
+        Err(_) => expanded,
     };
     let b = rv.as_os_str().as_bytes();
     if b.contains(&0x17) {
@@ -99,8 +146,11 @@ pub fn check_and_norm_path(path: &Path, must_work: bool, opt: &str) -> Result<Pa
             "Error: the file path to '{opt}' contains the internal splitor of featureCounts (\\026). The \\026 character is unallowd in the file names or in the paths."
         );
     }
-    // nchar() counts characters (UTF-8); bytes that are not UTF-8 stop R's nchar() instead
-    let nchar = std::str::from_utf8(b).map_or(b.len(), |t| t.chars().count());
+    // nchar() counts characters in the UTF-8 locale, and stops R on bytes that are not UTF-8
+    let Ok(text) = std::str::from_utf8(b) else {
+        bail!("invalid multibyte string, element 1 (R's nchar() of the normalized {opt} path)");
+    };
+    let nchar = text.chars().count();
     if nchar >= 990 {
         bail!(
             "Error: the file name and path of {opt} is longer than 990 bytes. Beaware that all the file names are normalized to include the full path to the original file. The value is '{}'",
@@ -643,7 +693,7 @@ fn prepare_with_fasta(
     // .simFragments(): as.integer() gives NA outside the int range, and
     // seq.int(fragment.length.min, fragment.length.max) then stops R.
     let r_as_integer = |x: f64, arg: &str, what: &str| -> Result<i32> {
-        if !(x > -2147483649.0 && x < 2147483648.0) {
+        if !(x > -2147483648.0 && x < 2147483648.0) {
             bail!("'{arg}' must be a finite number ({what} = {x} is NA after as.integer() in R's .simFragments())");
         }
         Ok(x.trunc() as i32)

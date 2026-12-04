@@ -10,6 +10,7 @@ description = "Byte-exact Rust reimplementation of Rsubread::simReads() and scan
 anyhow = "1.0.105"
 clap = { version = "4.6.10", features = ["derive"] }
 itoa = "1.0.14"
+libc = "0.2.191"
 libdeflater = "1.26.1"
 libz-rs-sys = "0.6.9"
 md-5 = "0.11.0"

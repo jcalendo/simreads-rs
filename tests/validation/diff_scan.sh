@@ -2,7 +2,7 @@
 # Differential test for `simreads scan` against Rsubread's own summary routine.
 # Usage: diff_scan.sh OUTDIR FASTA [FASTA...]
 # For each FASTA and simplify in {0,1}: identical bytes on success; if both fail, simreads
-# must print R's error line. A NOTE from ref_scan.R (scanFasta() disagreeing with the raw
+# must print Rsubread's message lines, in order. A NOTE from ref_scan.R (scanFasta() disagreeing with the raw
 # summary file) fails the case.
 set -u
 here="$(cd "$(dirname "$0")" && pwd)"
@@ -27,12 +27,22 @@ for fa in "$@"; do
     elif [ $rs_status -eq 0 ]; then
       msg="reference errored, simreads succeeded"
     else
-      # Both failed: simreads must give R's message (its first "Error" line, verbatim).
-      rline="$(grep -m1 '^Error' "$out/$tag.ref.log")"
-      if [ -n "$rline" ] && grep -qF -- "$rline" "$out/$tag.rs.log"; then
-        ok=1; msg="both error: '$rline'"
+      # Both failed: simreads must print every message line of Rsubread's ("Error...",
+      # "ERR ...", "Warning: ..."), in the same order, each verbatim (simreads may add to a line).
+      rlines="$(grep -E '^(Error|ERR |Warning: )' "$out/$tag.ref.log")"
+      slines="$(grep -E '^(Error|ERR |Warning: )' "$out/$tag.rs.log")"
+      rline="$(printf '%s\n' "$rlines" | head -1)"
+      same=1
+      [ -n "$rlines" ] && [ "$(printf '%s\n' "$rlines" | wc -l)" = "$(printf '%s\n' "$slines" | wc -l)" ] || same=0
+      if [ $same = 1 ]; then
+        while IFS= read -r a && IFS= read -r b <&3; do
+          case "$b" in "$a"*) ;; *) same=0;; esac
+        done < <(printf '%s\n' "$rlines") 3< <(printf '%s\n' "$slines")
+      fi
+      if [ $same = 1 ]; then
+        ok=1; msg="both error: '$rline' ($(printf '%s\n' "$rlines" | wc -l) message lines)"
       else
-        msg="both error, for different reasons: ref='${rline:-(no Error line)}' rs='$(head -c 120 "$out/$tag.rs.log" | tr '\n' ' ')'"
+        msg="both error, differently: ref='$(printf '%s' "$rlines" | tr '\n' '|' | head -c 200)' rs='$(printf '%s' "$slines" | tr '\n' '|' | head -c 200)'"
       fi
     fi
     # ref_scan.R's NOTE: scanFasta() itself disagrees with the raw summary file

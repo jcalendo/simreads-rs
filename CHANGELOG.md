@@ -50,6 +50,19 @@ reproduced in R 4.6.2 / Rsubread 2.28.0 first (docs/FIDELITY.md §5a, §7):
   reported after argument or FASTA errors.
 - A UTF-8 byte-order mark at the start of the first transcript name (which
   `read.delim()` strips in `scanFasta()`, after which Rsubread crashes) is refused.
+- `path.expand()` as in R (an empty or unset HOME, `~user`), the expanded path in
+  messages and for an output prefix, R's `nchar()` error for a path that is not UTF-8,
+  empty paths passed on, file names in messages byte for byte.
+- `--seed` is read with `as.integer()` semantics (`1.9`, `1e3`, `0x10`), and NA gives
+  `set.seed()`'s "supplied seed is not a valid integer".
+- `as.integer()` NA at -2^31 (R's NA_integer_) for `library.size`/`read.length`.
+- A directory as the FASTA reads as empty, as with `fopen()`.
+- After the line-width error, Rsubread's second error ("a transcript has no
+  sequence") or duplicate warning is printed; a gzip data error in the first
+  300,000 bytes gives Rsubread's `ERR  INFLATINHG` lines and "cannot open the fasta
+  file as input".
+- Output: R2 is created even when R1 cannot be, with Rsubread's "Error: cannot create
+  the output file."; a write error is reported as "cannot write the output file".
 - The quality reference is read after the fragments are simulated, as Rsubread's C code
   does, so a bad quality file is reported only when R would get that far; a quality
   string without `\n` is refused only after the whole file loads (R reports a later

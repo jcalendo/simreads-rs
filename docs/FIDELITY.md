@@ -64,6 +64,15 @@ consumed in this order:
 * The MD5 (uppercase hex) is computed over the uppercased sequence bytes.
 * Errors: a duplicate name, a transcript with an empty sequence, data before
   the first header.
+* The line-width error only ends Rsubread's loop: the open transcript is then
+  closed, so one without sequence yet prints a second error ("a transcript has no
+  sequence"); otherwise the table is built and, unless quiet, the duplicate
+  warning is printed (for the transcripts read so far). `simreads` prints the
+  same lines.
+* A directory opens with `fopen()` on Linux and reads as empty: `scanFasta()`
+  gives an empty table, and `simReads()` then stops in `rmultinom()` (see
+  `fa_empty`); `simreads scan` writes the header-only table and `simreads sim`
+  refuses an empty FASTA.
 
 ### 3.1 Gzipped FASTA and the empty-line merge
 
@@ -92,6 +101,13 @@ not through zlib's `gzgets`. `simreads` reproduces it step by step:
   covering gzip -1/-6/-9, pigz, bgzip, multi-member files and extra block
   boundaries (`Z_FULL_FLUSH`). In 30 of the 38 files that Rsubread accepts
   (without name simplification), the merge changes the result.
+* `seekgz_open()` loads segments until 300,000 bytes (or 15 segments) are in
+  memory; an `inflate()` data error there makes the open fail: Rsubread prints
+  two `ERR  INFLATINHG: ...` lines and "Error: cannot open the fasta file as
+  input" (or "cannot open reference quality file"). `simreads` loads the same
+  segments at open and prints the same lines (the numbers come from the same
+  buffer arithmetic). A data error later in the file is refused with the same two
+  lines and its own message.
 * Data after a gzip member that is not another gzip member (trailing garbage),
   and a truncated header or trailer, are refused. Rsubread then either drops
   the last segment silently or reads freed memory.
@@ -147,6 +163,12 @@ not through zlib's `gzgets`. `simreads` reproduces it step by step:
   `read.delim` on 30,015 generated fields.
 * An ID that is not in the FASTA, a duplicated ID, or a FASTA transcript with
   no row is an error.
+* The table is `simreads`' own interface (R's `simReads()` takes a vector), and is
+  stricter than the reference harness's `read.delim(fill = TRUE)`: a third
+  column (even an empty one from a trailing tab), a line without a tab, a lone
+  `\r` as a line end, an embedded NUL, and IDs `""`, `NA` or `NaN` meaning R's NA
+  are refused or matched literally, where `read.delim()` would ignore, pad, split,
+  cut or match them.
 
 ## 5a. Other arguments
 
@@ -167,15 +189,25 @@ not through zlib's `gzgets`. `simreads` reproduces it step by step:
   (a `min` below `read.length` is reported before a NaN `max`). `simreads` gives
   the same message, with the argument in parentheses.
 * `transcript.file` and `quality.reference` (when used) go through
-  `.check_and_NormPath(mustWork = TRUE)`: `normalizePath()` (`~` expanded, then
-  `realpath()`) stops R with `path[1]="<path>": <strerror>` for a path that does
-  not resolve, at the point R reaches it (`transcript.file` before
+  `.check_and_NormPath(mustWork = TRUE)`: `normalizePath()` (`path.expand()`,
+  then `realpath()`) stops R with `path[1]="<expanded path>": <strerror>` for a
+  path that does not resolve, at the point R reaches it (`transcript.file` before
   `scanFasta()`, `quality.reference` after the `strandSpecific` check);
   `output.prefix` is normalized without `mustWork`. Paths with a tab, `\026` or
   `\027`, or 990 characters or more after normalization, stop R with Rsubread's
-  messages; `simreads` checks the same. The C code gets the normalized path, so
-  its "cannot open reference quality file" message shows the absolute path.
-  The `scan` subcommand normalizes its FASTA path as `scanFasta()` does.
+  messages, and a normalized path that is not UTF-8 stops `nchar()` with
+  "invalid multibyte string, element 1"; `simreads` checks the same. The C code
+  gets the normalized path, so its "cannot open reference quality file" message
+  shows the absolute path, and an output prefix that does not exist yet is used
+  expanded. `path.expand()` is R's: `~` and `~/...` use `$HOME` as a string (an
+  empty HOME gives `/...`; an unset one the password database's), `~user/...` that
+  user's home (`getpwnam()`), an unknown user nothing. Empty paths are passed on
+  (`normalizePath("")` stops R; an empty `output.prefix` writes `_R1.fastq.gz`).
+  Messages with a file name are written byte for byte. The `scan` subcommand
+  normalizes its FASTA path as `scanFasta()` does.
+* `--seed` is read as the reference reads it, `set.seed(as.integer(text))`: `1.9`
+  is 1, `1e3` 1000, `0x10` 16; NA (out of range, -2147483648, text that is not a
+  number) stops `set.seed()` with "supplied seed is not a valid integer".
 * `fragment.length.min`/`max` may be fractional: R checks them as given
   (`min < read.length`, `min > max`), and `.simFragments()` then truncates them
   with `as.integer()`. A value that is NA after `as.integer()` (non-finite or
@@ -215,6 +247,12 @@ not through zlib's `gzgets`. `simreads` reproduces it step by step:
   the 3' end, reverse-complemented. `0` picks at random per fragment. The
   reverse complement maps A↔T, C↔G, U→A and every other byte to `N`.
 * Without a quality reference, every quality is `H` × read length.
+* Rsubread opens R1 and then R2 before it checks either (R2 is created or
+  truncated even if R1 fails), and prints "Error: cannot create the output file."
+  `simreads` does the same, but then fails (exit 1) where `simReads()` returns its
+  table without having written any read. A write error (disk full) is not checked
+  by Rsubread, which leaves a truncated file and succeeds; `simreads` fails with
+  "cannot write the output file".
 
 ## 7. Known upstream behaviours that are *not* emulated (fail loudly instead)
 

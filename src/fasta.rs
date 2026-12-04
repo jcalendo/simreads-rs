@@ -17,10 +17,37 @@ use std::sync::{Arc, OnceLock};
 /// `TRANSCRIPT_FASTA_LINE_WIDTH` in Rsubread.
 const LINE_WIDTH: usize = 1000;
 
+/// Rsubread's line-width error. `grc_summary_fasta()` only leaves its loop on it, so the
+/// code after the loop still runs: [`scan_fasta`] counts the duplicate sequences among the
+/// transcripts read so far (for the warning `scan` prints after the error unless quiet).
+#[derive(Debug)]
+pub struct LineWidthError {
+    pub duplicates: usize,
+}
+
+impl std::fmt::Display for LineWidthError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(
+            f,
+            "Error: The line width of the fasta file excessed {LINE_WIDTH} bytes. \
+             (Rsubread requires every FASTA line, including the last, to end with a newline and be at most 997 characters long.)"
+        )
+    }
+}
+
+impl std::error::Error for LineWidthError {}
+
 fn line_width_error() -> anyhow::Error {
+    LineWidthError { duplicates: 0 }.into()
+}
+
+/// After the line-width error, upstream closes the open transcript: one without sequence
+/// prints a second error.
+fn no_sequence_after_line_width(name: &[u8]) -> anyhow::Error {
     anyhow::anyhow!(
-        "Error: The line width of the fasta file excessed {LINE_WIDTH} bytes. \
-         (Rsubread requires every FASTA line, including the last, to end with a newline and be at most 997 characters long.)"
+        "{}\nError: a transcript has no sequence: '{}'",
+        LineWidthError { duplicates: 0 },
+        String::from_utf8_lossy(name)
     )
 }
 
@@ -70,8 +97,12 @@ const HASH_BATCH_BYTES: usize = 8 << 20;
 /// The parse runs on this thread exactly as upstream's loop does (so errors come in the
 /// same order); the MD5s of finished transcripts are computed on worker threads.
 pub fn scan_fasta(path: &Path, simplify: bool) -> Result<Vec<SummaryRow>> {
-    let mut rd =
-        AutozipReader::open(path).map_err(|_| anyhow::anyhow!("Error: cannot open the fasta file as input"))?;
+    let mut rd = AutozipReader::open(path).map_err(|e| {
+        anyhow::anyhow!(
+            "{}Error: cannot open the fasta file as input",
+            crate::cio::inflate_lines(&e)
+        )
+    })?;
     let workers = std::thread::available_parallelism().map_or(2, |n| n.get()).clamp(2, 9) - 1;
     let (job_tx, job_rx) = std::sync::mpsc::sync_channel::<HashBatch>(workers * 2);
     let job_rx = std::sync::Mutex::new(job_rx);
@@ -148,7 +179,13 @@ pub fn scan_fasta(path: &Path, simplify: bool) -> Result<Vec<SummaryRow>> {
         for r in res_rx.iter() {
             assign(&mut rows, &mut free, r);
         }
-        parsed?;
+        if let Err(e) = parsed {
+            if e.is::<LineWidthError>() {
+                let duplicates = write_summary(&rows, &mut std::io::sink())?;
+                return Err(LineWidthError { duplicates }.into());
+            }
+            return Err(e);
+        }
         Ok(rows)
     })
 }
@@ -196,7 +233,14 @@ fn scan_lines(
                 check_no_nul(line, "the FASTA file")?;
             }
             if r >= LINE_WIDTH - 1 || line[r - 1] != b'\n' {
-                return Err(line_width_error());
+                return Err(match seq_name.take() {
+                    Some(name) if seq_len < 1 => no_sequence_after_line_width(&name),
+                    Some(name) => {
+                        finish(rows, name, seq_len, &mut seq)?;
+                        line_width_error()
+                    }
+                    None => line_width_error(),
+                });
             }
             if line[0] == b'>' {
                 if let Some(name) = seq_name.take() {
@@ -317,8 +361,12 @@ impl Transcripts {
 /// The per-transcript MD5s (used only for the duplicate-sequence warning) are not
 /// computed here: see [`md5_all`], which the caller runs in the background.
 pub fn load_fasta(path: &Path, simplify: bool) -> Result<Transcripts> {
-    let mut rd =
-        AutozipReader::open(path).map_err(|_| anyhow::anyhow!("Error: cannot open the fasta file as input"))?;
+    let mut rd = AutozipReader::open(path).map_err(|e| {
+        anyhow::anyhow!(
+            "{}Error: cannot open the fasta file as input",
+            crate::cio::inflate_lines(&e)
+        )
+    })?;
     let mut t = Transcripts {
         names: vec![],
         index: FxHashMap::default(),
@@ -359,6 +407,9 @@ pub fn load_fasta(path: &Path, simplify: bool) -> Result<Transcripts> {
             check_no_nul(line, "the FASTA file")?;
         }
         if r >= LINE_WIDTH - 1 || line[r - 1] != b'\n' {
+            if open && t.seq.len() == *t.offsets.last().expect("open") {
+                return Err(no_sequence_after_line_width(t.names.last().expect("open")));
+            }
             return Err(line_width_error());
         }
         if line[0] == b'>' {

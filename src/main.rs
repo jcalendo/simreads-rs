@@ -26,6 +26,7 @@ enum Cmd {
     /// Writes the summary table (TranscriptID, Length, MD5, Unique, Occurrence, Duplicated) as TSV.
     Scan {
         /// Transcript FASTA file (plain or gzipped).
+        #[arg(value_parser = any_path())]
         transcript_file: PathBuf,
         /// Truncate transcript names at the first '|' or space (simplify.transcript.names).
         #[arg(long)]
@@ -48,18 +49,17 @@ enum Cmd {
 #[derive(clap::Args)]
 struct SimArgs {
     /// Transcript FASTA file (plain or gzipped) [transcript.file]
-    #[arg(long)]
+    #[arg(long, value_parser = any_path())]
     transcript_file: PathBuf,
     /// TSV of `TranscriptID<TAB>level` covering every transcript (NA = 0) [expression.levels]
-    #[arg(long)]
+    #[arg(long, value_parser = any_path())]
     expression_levels: PathBuf,
     /// Output prefix [output.prefix]
-    #[arg(long)]
+    #[arg(long, value_parser = any_path())]
     output_prefix: PathBuf,
-    /// R's `set.seed()` value; reads equal `set.seed(SEED); simReads(...)` in R.
-    /// -2147483648 is R's integer NA, which `set.seed()` refuses
-    #[arg(long, allow_hyphen_values = true,
-          value_parser = clap::value_parser!(i32).range(-2147483647..=2147483647))]
+    /// R's `set.seed()` value; reads equal `set.seed(SEED); simReads(...)` in R. Read as
+    /// `as.integer()` reads text (so 1.9 is 1); NA (e.g. -2147483648) is refused, as by `set.seed()`
+    #[arg(long, allow_hyphen_values = true, value_parser = r_seed)]
     seed: i32,
     /// Number of reads/fragments [library.size]
     #[arg(long, default_value_t = 1e5, allow_hyphen_values = true, value_parser = r_number)]
@@ -74,7 +74,7 @@ struct SimArgs {
     #[arg(long)]
     no_sequencing_error: bool,
     /// Reference quality strings, one per line, of length read.length [quality.reference]
-    #[arg(long)]
+    #[arg(long, value_parser = any_path())]
     quality_reference: Option<PathBuf>,
     /// Generate paired-end reads [paired.end]
     #[arg(long)]
@@ -128,13 +128,39 @@ fn r_number(s: &str) -> std::result::Result<f64, String> {
     Ok(v)
 }
 
+/// A path as given, even empty (R passes "" on: `normalizePath("")` then stops R, and an
+/// empty `output.prefix` writes `_R1.fastq.gz`); clap's own path parser refuses "".
+fn any_path() -> impl clap::builder::TypedValueParser<Value = PathBuf> {
+    use clap::builder::TypedValueParser;
+    clap::builder::OsStringValueParser::new().map(PathBuf::from)
+}
+
+/// The seed as the reference reads it, `set.seed(as.integer(text))`: R's `String2Integer()`
+/// (`R_strtod`, blank after it, NA outside the int range, then truncation), and
+/// `set.seed()` stops on NA.
+fn r_seed(s: &str) -> std::result::Result<i32, String> {
+    let (x, end) = simreads::rmath::strtod::r_strtod(s.as_bytes(), false);
+    let blank = simreads::rmath::mbcs::is_blank_string(&s.as_bytes()[end..]) == Ok(true);
+    if end == 0 || !blank || !(x > -2147483648.0 && x < 2147483648.0) {
+        return Err(format!(
+            "supplied seed is not a valid integer ('{s}' is NA after as.integer())"
+        ));
+    }
+    Ok(x.trunc() as i32)
+}
+
 fn main() {
     if let Err(e) = run() {
-        match e.downcast_ref::<sim::NameNotDecodable>() {
-            // R's message can hold bytes that are not UTF-8: write them as they are
+        // R's messages can hold bytes that are not UTF-8: write them as they are
+        let raw = if let Some(m) = e.downcast_ref::<sim::NameNotDecodable>() {
+            Some(m.message())
+        } else {
+            e.downcast_ref::<sim::RawMessage>().map(|m| m.0.clone())
+        };
+        match raw {
             Some(m) => {
                 let mut err = std::io::stderr().lock();
-                let _ = err.write_all(&m.message()).and_then(|_| err.write_all(b"\n"));
+                let _ = err.write_all(&m).and_then(|_| err.write_all(b"\n"));
             }
             None => eprintln!("{e:#}"),
         }
@@ -153,7 +179,24 @@ fn run() -> Result<()> {
         } => {
             // scanFasta() normalizes the path first (.check_and_NormPath(mustWork = TRUE))
             let transcript_file = sim::check_and_norm_path(&transcript_file, true, "transcript.file")?;
-            let rows = fasta::scan_fasta(&transcript_file, simplify_transcript_names)?;
+            let rows = match fasta::scan_fasta(&transcript_file, simplify_transcript_names) {
+                Ok(rows) => rows,
+                Err(e) => {
+                    // upstream prints the duplicate warning after the line-width error
+                    if let Some(lw) = e.downcast_ref::<fasta::LineWidthError>()
+                        && lw.duplicates > 0
+                        && !quiet
+                    {
+                        eprintln!("{e:#}");
+                        eprintln!(
+                            "Warning: {} duplicate sequences were found in the input. Please check the summary table.",
+                            lw.duplicates
+                        );
+                        std::process::exit(1);
+                    }
+                    return Err(e);
+                }
+            };
             let mut buf = Vec::new();
             let total_rep = fasta::write_summary(&rows, &mut buf)?;
             match output {

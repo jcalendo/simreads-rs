@@ -178,6 +178,41 @@ run ord_maxnan_meannan   $(F frag) seed=828 max=NaN mean=NaN lib=100 "rerr=$na" 
 run num_unicode_space $(F frag) seed=829 lib=2000 "mean=180　" "sd=40 " "max=500 " pe=1
 run num_hex           $(F frag) seed=830 lib=0x7d0 rl=0x4b min=0x4b sd=0x1.4p5
 run num_long_decimal  $(F frag) seed=831 lib=3000 mean=589.62660889 sd=126.919041 max=2000 pe=1
+# the reference reads the seed with as.integer(): truncation, exponents, hex, blank after it
+for sd in 1.9 1e3 0x10 "7　"; do run "seed_$(printf %s "$sd" | tr -c 'A-Za-z0-9' _)" $(F frag) "seed=$sd" lib=500; done
+run seed_na       $(F frag) seed=-2147483648.5 lib=500 "rerr=supplied seed is not a valid integer" "serr=supplied seed is not a valid integer"
+run lib_intmin    $(F frag) seed=5 lib=-2147483648.5 "rerr=$na" "serr=$na \(library.size"
+# a directory as the FASTA: fopen() opens it and reads nothing (no transcripts)
+run fa_dir        fasta=$I expr=$I/frag.tsv seed=5 lib=100 "rerr=no positive probabilities" "serr=the FASTA file contains no transcripts"
+# '~' in output.prefix: normalizePath() expands it (the files go to $HOME); R2 is created even
+# when R1 cannot be
+mkdir -p "$O/home"; rm -f "$O/home/"*
+(cd "$O" && HOME="$O/home" Rscript -e "suppressPackageStartupMessages(library(Rsubread)); set.seed(3)
+  invisible(simReads('$I/frag.fa', read.delim('$I/frag.tsv', header = FALSE)[[2]], '~/r', library.size = 500, paired.end = TRUE))" > "$O/home.ref.log" 2>&1)
+(cd "$O" && HOME="$O/home" "$bin" sim --transcript-file "$I/frag.fa" --expression-levels "$I/frag.tsv" --output-prefix '~/s' \
+  --seed 3 --library-size 500 --paired-end > /dev/null 2> "$O/home.rs.log")
+if [ -s "$O/home/r_R2.fastq.gz" ] && cmp -s <(gzip -dc "$O/home/r_R1.fastq.gz") <(gzip -dc "$O/home/s_R1.fastq.gz") \
+   && cmp -s <(gzip -dc "$O/home/r_R2.fastq.gz") <(gzip -dc "$O/home/s_R2.fastq.gz"); then
+  echo "PASS  prefix_tilde  (both write \$HOME/<prefix>_R?.fastq.gz, identical)"; pass=$((pass+1))
+else echo "FAIL  prefix_tilde  ($(ls "$O/home" | tr '\n' ' '))"; fail=$((fail+1)); fi
+rm -f "$O/home/"*; mkdir "$O/home/r_R1.fastq.gz" "$O/home/s_R1.fastq.gz"
+(cd "$O" && HOME="$O/home" Rscript -e "suppressPackageStartupMessages(library(Rsubread)); set.seed(3)
+  invisible(simReads('$I/frag.fa', read.delim('$I/frag.tsv', header = FALSE)[[2]], '~/r', library.size = 500, paired.end = TRUE))" > "$O/home.ref.log" 2>&1)
+(cd "$O" && HOME="$O/home" "$bin" sim --transcript-file "$I/frag.fa" --expression-levels "$I/frag.tsv" --output-prefix '~/s' \
+  --seed 3 --library-size 500 --paired-end > /dev/null 2> "$O/home.rs.log")
+if grep -q "Error: cannot create the output file." "$O/home.ref.log" && grep -q "Error: cannot create the output file." "$O/home.rs.log" \
+   && [ -f "$O/home/r_R2.fastq.gz" ] && [ -f "$O/home/s_R2.fastq.gz" ]; then
+  echo "PASS  out_r1_fails  (same message; both create R2)"; pass=$((pass+1))
+else echo "FAIL  out_r1_fails  ($(ls "$O/home" | tr '\n' ' '); $(head -c 200 "$O/home.rs.log"))"; fail=$((fail+1)); fi
+rm -rf "$O/home"
+# scan: a directory (an empty summary), and the warning Rsubread prints after the
+# line-width error when not quiet
+if "$here/diff_scan.sh" "$O/scan" "$I" > "$O/scan_dir.log" 2>&1; then pass=$((pass+1)); echo "PASS  scan_dir"; else fail=$((fail+1)); echo "FAIL  scan_dir  ($(grep FAIL "$O/scan_dir.log" | head -2))"; fi
+lw="$here/../data/edge/lw_after_seq.fa"
+r=$(Rscript -e "suppressPackageStartupMessages(library(Rsubread)); try(scanFasta('$lw'), silent = TRUE)" 2>&1 | grep -E '^(Error:|Warning: )')
+s=$("$bin" scan "$lw" 2>&1 >/dev/null | grep -E '^(Error:|Warning: )' | sed 's/ (Rsubread requires.*//')
+if [ -n "$r" ] && [ "$r" = "$s" ]; then echo "PASS  scan_lw_warning  (same two lines)"; pass=$((pass+1))
+else echo "FAIL  scan_lw_warning  (R '$r' simreads '$s')"; fail=$((fail+1)); fi
 # read.delim() drops a UTF-8 byte-order mark at the start of the first name; Rsubread then
 # cannot find that transcript and crashes
 run n_bom             $(F n_bom) seed=832 lib=100 "rerr=$assert" "serr=byte-order mark"

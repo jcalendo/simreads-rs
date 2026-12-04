@@ -64,13 +64,19 @@ where
     P: FnOnce(&mut dyn FnMut(B) -> Result<()>) -> Result<()>,
     F: Fn(&B, &mut Vec<u8>, &mut Vec<u8>) + Sync,
 {
+    // Upstream gzopen()s R1 and then R2 before it checks either, so R2 is created (or
+    // truncated) even when R1 cannot be; it then prints "Error: cannot create the output
+    // file." (simReads() returns normally; simreads fails, see docs/FIDELITY.md §6).
     let open = |r: &str| -> Result<BufWriter<File>> {
         let p = out_name(cfg.prefix, r, cfg.compress);
-        let f = File::create(&p).with_context(|| format!("Error: cannot create the output file '{}'", p.display()))?;
+        let f =
+            File::create(&p).with_context(|| format!("Error: cannot create the output file. ('{}')", p.display()))?;
         Ok(BufWriter::with_capacity(1 << 20, f))
     };
-    let mut f1 = open("R1")?;
-    let mut f2 = if cfg.paired { Some(open("R2")?) } else { None };
+    let f1 = open("R1");
+    let f2 = if cfg.paired { Some(open("R2")) } else { None };
+    let mut f1 = f1?;
+    let mut f2 = f2.transpose()?;
     let n_workers = cfg.threads.max(1);
     let compress = cfg.compress;
     let level = if compress {
@@ -106,12 +112,16 @@ where
         let writer = std::thread::Builder::new()
             .name("fastq-writer".into())
             .spawn_scoped(sc, move || -> Result<()> {
-                write_in_order(done_rx, &mut f1, f2.as_mut())?;
-                f1.flush()?;
-                if let Some(f) = f2.as_mut() {
-                    f.flush()?;
-                }
-                Ok(())
+                let w = || -> Result<()> {
+                    write_in_order(done_rx, &mut f1, f2.as_mut())?;
+                    f1.flush()?;
+                    if let Some(f) = f2.as_mut() {
+                        f.flush()?;
+                    }
+                    Ok(())
+                };
+                // Rsubread does not check gzwrite(): it leaves a truncated file and succeeds
+                w().context("Error: cannot write the output file (Rsubread ignores this and leaves a truncated file)")
             })
             .expect("spawn writer thread");
         // When every worker is busy and the queue is full, the producing thread processes

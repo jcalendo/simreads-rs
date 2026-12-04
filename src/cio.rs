@@ -41,6 +41,17 @@ pub struct AutozipReader {
 impl AutozipReader {
     pub fn open(path: &Path) -> Result<Self> {
         let mut f = File::open(path).with_context(|| format!("cannot open '{}'", path.display()))?;
+        if f.metadata().is_ok_and(|m| m.is_dir()) {
+            // fopen() opens a directory on Linux; every read then fails (EISDIR), which
+            // Rsubread's fgetc()/fgets() see as end of file: an empty plain input.
+            return Ok(Self {
+                kind: Kind::Plain {
+                    rd: Box::new(std::io::empty()),
+                    first_chars: None,
+                    eof: false,
+                },
+            });
+        }
         let mut head = [0u8; 2];
         let mut got = 0;
         while got < 2 {
@@ -173,6 +184,44 @@ pub struct SeekGz {
     lb_cur: usize,
     has_seg: bool,
     done: bool,
+    /// Segments `seekgz_open()` loads before the first read (see [`SeekGz::open`]).
+    preloaded: std::collections::VecDeque<Result<Segment>>,
+}
+
+/// `inflate()` failed in `seekgz_load_1_block()`. Rsubread prints two "ERR  INFLATINHG"
+/// lines (with these numbers) and stops loading.
+#[derive(Debug)]
+pub struct InflateError {
+    ret: i32,
+    used: usize,
+    avail_before: usize,
+    avail_after: usize,
+    have: usize,
+    bend: bool,
+}
+
+impl std::fmt::Display for InflateError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(
+            f,
+            "ERR  INFLATINHG: RET={} BY IN {} ({} - {}) zipped bytes  ==>  {} PLAIN TXT\nERR  INFLATINHG: BEND={}\n\
+             gzip data error (inflate returned {})",
+            self.ret, self.used, self.avail_before, self.avail_after, self.have, self.bend as i32, self.ret
+        )
+    }
+}
+
+impl std::error::Error for InflateError {}
+
+/// The "ERR  INFLATINHG" lines Rsubread prints before its message when `autozip_open()`
+/// failed on a data error (with their line ends), or "".
+pub fn inflate_lines(e: &anyhow::Error) -> String {
+    e.downcast_ref::<InflateError>().map_or_else(String::new, |i| {
+        format!(
+            "ERR  INFLATINHG: RET={} BY IN {} ({} - {}) zipped bytes  ==>  {} PLAIN TXT\nERR  INFLATINHG: BEND={}\n",
+            i.ret, i.used, i.avail_before, i.avail_after, i.have, i.bend as i32
+        )
+    })
 }
 
 /// One decompressed segment, the positions of its `\n` bytes, and whether it contains a
@@ -227,6 +276,31 @@ impl SeekGz {
                 }
             }
         })?;
+        // seekgz_open() ends with seekgz_load_more_blocks(fp, 300000): it loads segments
+        // until 300,000 bytes or all SEEKGZ_CHAIN_BLOCKS_NO (15) slots are filled, and a
+        // data error there makes the open fail (Rsubread: "cannot open the fasta file as
+        // input"); later errors surface while reading.
+        let mut preloaded = std::collections::VecDeque::new();
+        let (mut loaded, mut blocks) = (0usize, 0usize);
+        while loaded < 300000 && blocks < 15 {
+            match rx.recv() {
+                Ok(Ok(seg)) => {
+                    if !seg.data.is_empty() {
+                        loaded += seg.data.len();
+                        blocks += 1;
+                    }
+                    preloaded.push_back(Ok(seg));
+                }
+                Ok(Err(e)) if e.is::<InflateError>() => return Err(e),
+                // other errors (data after a member, a truncated member) are reported where
+                // the reader reaches them
+                Ok(Err(e)) => {
+                    preloaded.push_back(Err(e));
+                    break;
+                }
+                Err(_) => break,
+            }
+        }
         Ok(SeekGz {
             segs: rx,
             recycle,
@@ -237,16 +311,19 @@ impl SeekGz {
             lb_cur: 0,
             has_seg: false,
             done: false,
+            preloaded,
         })
     }
 
     /// Takes the next segment from the inflater thread. Returns false at end of data.
     fn load_segment(&mut self) -> Result<bool> {
         self.has_seg = false;
-        if self.done {
-            return Ok(false);
-        }
-        match self.segs.recv() {
+        let next = match self.preloaded.pop_front() {
+            Some(seg) => Ok(seg),
+            None if self.done => return Ok(false),
+            None => self.segs.recv(),
+        };
+        match next {
             Ok(Ok(seg)) => {
                 let old = (
                     std::mem::replace(&mut self.seg, seg.data),
@@ -410,7 +487,16 @@ impl Inflater {
                 s.avail_out = spare as u32;
                 let ret = unsafe { z::inflate(s, z::Z_BLOCK) };
                 if ret != z::Z_OK && ret != z::Z_STREAM_END {
-                    bail!("gzip data error (inflate returned {ret})");
+                    let have = spare - s.avail_out as usize;
+                    return Err(InflateError {
+                        ret,
+                        used: self.in_len - s.avail_in as usize,
+                        avail_before: self.in_len,
+                        avail_after: s.avail_in as usize,
+                        have,
+                        bend: (s.data_type & 128) != 0 && (s.data_type & 64) == 0,
+                    }
+                    .into());
                 }
                 let used_in = self.in_len - s.avail_in as usize;
                 let have = spare - s.avail_out as usize;
