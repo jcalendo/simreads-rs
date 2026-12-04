@@ -195,27 +195,24 @@ pub fn match_expression(parsed: ParsedExpression, tx: &Transcripts) -> Result<Ve
 
 /// R's `read.delim()` of the `.faSummary` table (inside `scanFasta`) would
 /// mangle or coerce some transcript names before they reach the C code, which
-/// then behaves undefinedly. Such inputs are rejected.
+/// then behaves undefinedly. Such inputs are rejected. Where R stops instead (bytes that
+/// are not UTF-8 in a name `type.convert()` decodes), this fails with R's message.
+/// Names R reads as NA (`NA`) or that are not UTF-8 but never decoded reach the C code
+/// as the same bytes, so they are accepted.
 pub fn check_names_survive_read_delim(names: &[Vec<u8>]) -> Result<()> {
     for n in names {
-        let s = std::str::from_utf8(n).map_err(|_| {
-            anyhow::anyhow!(
-                "transcript name '{}' is not valid UTF-8; not supported",
-                String::from_utf8_lossy(n)
-            )
-        })?;
-        if s.contains('"') || s.contains('\t') || s.contains('\r') {
+        if n.iter().any(|&c| matches!(c, b'"' | b'\t' | b'\r' | b'\n')) {
             bail!(
-                "transcript name {s:?} contains a quote, tab or carriage return. Rsubread's scanFasta() mangles such names \
-                 (read.delim), after which simReads() behaves undefinedly; not supported. (CRLF line endings cause this.)"
+                "transcript name {:?} contains a quote, tab, carriage return or line break. Rsubread's scanFasta() \
+                 mangles such names (read.delim), after which simReads() behaves undefinedly; not supported. \
+                 (CRLF line endings, or a header line '>' followed by another header, cause this.)",
+                String::from_utf8_lossy(n)
             );
-        }
-        if s == "NA" {
-            bail!("a transcript is named 'NA', which R reads as a missing value; not supported");
         }
     }
     let refs: Vec<&[u8]> = names.iter().map(|n| n.as_slice()).collect();
-    let ty = type_convert(&refs);
+    let ty = type_convert(&refs)
+        .map_err(|e| anyhow::anyhow!("{e} (R's type.convert() of the transcript names, in scanFasta())"))?;
     if ty != RType::Character {
         bail!(
             "R's read.delim() would read these transcript names as {ty:?}, not as text (type.convert), \
@@ -262,11 +259,27 @@ impl Prepared {
             );
         }
         let Prepared { tx, frags, quals, .. } = self;
-        let Transcripts { names, lengths, index, seq, offsets, classes } = tx;
+        let Transcripts {
+            names,
+            lengths,
+            index,
+            seq,
+            offsets,
+            classes,
+        } = tx;
         // The process ends after the table is written: leave the large buffers (the
         // sequences, the fragment table, about a million small name allocations) to the
         // operating system instead of freeing them one by one.
-        std::mem::forget((index, seq, offsets, classes, quals, frags.transcript, frags.frag_len, frags.start));
+        std::mem::forget((
+            index,
+            seq,
+            offsets,
+            classes,
+            quals,
+            frags.transcript,
+            frags.frag_len,
+            frags.start,
+        ));
         Ok(SimResult {
             names,
             lengths,
@@ -397,9 +410,13 @@ fn prepare_with_fasta(
     fragment_length_max: i32,
 ) -> Result<(Vec<Vec<u8>>, Fragments, MyRand)> {
     check_names_survive_read_delim(&tx.names)?;
-    if !tx.seq.is_ascii() {
+    // Rsubread's reverse complement indexes its table with a (signed) char, which is
+    // undefined for bytes >= 0x80; single-end reads with strandSpecific = 1 are never
+    // reverse-complemented.
+    if !(!cfg.paired_end && cfg.strand_specific == 1.0) && !tx.seq.is_ascii() {
         bail!(
-            "the FASTA sequences contain non-ASCII bytes; Rsubread's reverse complement is undefined for them; not supported"
+            "the FASTA sequences contain non-ASCII bytes; Rsubread's reverse complement is undefined for them; \
+             not supported (except single-end with strand-specific 1, which never reverses a read)"
         );
     }
     let expr = match_expression(expression()?, tx)?;

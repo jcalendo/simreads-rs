@@ -172,17 +172,37 @@ R's coercion of the `.faSummary` table. `simreads` refuses them with an error
 and does not guess:
 
 * A transcript name that R's `read.delim` (with `sep="\t"`, `quote="\""`)
-  would mangle or coerce. This covers any name containing `"`, a tab or `\r`
-  (for example from CRLF files), a name equal to `NA`, and any set of names
-  that `type.convert()` turns into a logical, integer, double or complex
-  column. Rsubread then passes mangled or non-character names to C, which is
-  undefined behaviour (R aborts in testing). Which name sets are converted is
-  decided by a literal port of `type.convert()` (src/rmath/typecvt.rs). The
-  rules are subtle and depend on order: `{TRUE, 1}` and `{true, false}` stay
-  text, while `{T, F}`, `{0x1p3, 1}` and `{" ", 1}` do not. The port is tested
-  against R on 20,000 generated name sets. Example: the Ensembl yeast cDNA
-  FASTA has a header containing `"`, so it is refused unless
+  would mangle or coerce. This covers any name containing `"`, a tab, `\r`
+  (for example from CRLF files) or a line break (a header line `>` alone
+  followed by another header gives the name `"\n>b"`; R crashes on it), and
+  any set of names that `type.convert()` turns into a logical, integer, double
+  or complex column. Rsubread then passes mangled or non-character names to C,
+  which is undefined behaviour (R aborts in testing). Which name sets are
+  converted is decided by a literal port of `type.convert()`
+  (src/rmath/typecvt.rs). The rules are subtle and depend on order: `{TRUE, 1}`
+  and `{true, false}` stay text, while `{T, F}`, `{0x1p3, 1}` and `{" ", 1}` do
+  not. The port is tested against R on 20,000 generated name sets. Example: the
+  Ensembl yeast cDNA FASTA has a header containing `"`, so it is refused unless
   `--simplify-transcript-names` is used. Rsubread crashes on it.
+
+  Two kinds of names that were refused before are emulated, because R handles
+  them in a well-defined way (checked end to end against R 4.6.2):
+  * A name `NA` among text names. R reads it as `NA_character_`, and `.C()`
+    passes that to C as the string `"NA"`, so the output is the same as for
+    any other name.
+  * Names that are not UTF-8 (for example Latin-1 `tx\xe9`). In a UTF-8 locale
+    `type.convert()` tests strings with `isBlankString()`, which decodes them
+    with `mbrtowc()` and stops R with `invalid multibyte string at '<e9>tx'` at
+    the first byte sequence it cannot decode. It decodes only as far as the
+    first character that is not white space, and only the strings the
+    type-guessing passes look at, so `{tx1, \xe9tx}` is fine while
+    `{\xe9tx, tx1}` and `{1, \xe9}` stop R. `simreads` ports this
+    (src/rmath/mbcs.rs: glibc's UTF-8 decoder, which accepts the original 5-
+    and 6-byte forms, and glibc's `iswspace`, under which U+3000 and U+2000–
+    U+200A except U+2007 are blank, but U+00A0 and U+001C–U+001F are not) and
+    fails with R's message. Tested against R on 20,000 more name sets and
+    4,966 expression fields with such bytes (`typecvt_mb.txt`,
+    `numfield_mb.txt`).
 * An empty transcript name (`>` alone): the simulator's error path continues
   with a half-loaded transcript table.
 * NUL bytes in the FASTA or in the quality reference. In one contrived case, a
@@ -191,4 +211,9 @@ and does not guess:
 * A quality reference whose last line has no trailing `\n` but exactly
   `read.length` bytes: upstream stores it without a NUL terminator, so it
   prints heap garbage.
+* Bytes ≥ 0x80 in a sequence, unless the reads are single-end with
+  `strandSpecific = 1`. Rsubread's reverse complement looks bytes up in a
+  table with a (signed) `char` index, which reads outside the table for them;
+  single-end reads with `strandSpecific = 1` are never reverse-complemented,
+  so those are emulated (tested end to end against R).
 * `legacy = TRUE`, which `simreads` deliberately does not implement.

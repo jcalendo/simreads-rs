@@ -6,6 +6,7 @@ pub mod dgamma;
 pub mod dist;
 pub mod ld;
 pub mod libm;
+pub mod mbcs;
 pub mod rng;
 pub mod strtod;
 pub mod typecvt;

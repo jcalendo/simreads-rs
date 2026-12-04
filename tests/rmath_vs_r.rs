@@ -205,12 +205,17 @@ fn r_strtod_matches_read_delim() {
     assert!(n > 250000, "{n}");
 }
 
-#[test]
-fn type_convert_matches_r() {
+/// Checks `type_convert` on a file of `class<TAB>nbytes...<TAB>strings...` lines written by
+/// `ref_rmath.R`; a class `ERR:<message>` is an error R stopped with.
+fn check_type_convert(file: &str, min: usize) {
     use simreads::rmath::typecvt::{RType, type_convert};
-    let d = std::fs::read(PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("tests/data/rmath/typecvt.txt"))
-        .expect("run ref_rmath.R first");
-    let mut n = 0;
+    let d = std::fs::read(
+        PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+            .join("tests/data/rmath")
+            .join(file),
+    )
+    .expect("run ref_rmath.R first");
+    let (mut n, mut errs) = (0, 0);
     for line in d.split(|&b| b == b'\n').filter(|l| !l.is_empty()) {
         let f: Vec<&[u8]> = line.split(|&b| b == b'\t').collect();
         let k = (f.len() - 1) / 2;
@@ -221,26 +226,52 @@ fn type_convert_matches_r() {
                 s.len()
             );
         }
-        let want = match f[0] {
-            b"logical" => RType::Logical,
-            b"integer" => RType::Integer,
-            b"numeric" => RType::Double,
-            b"complex" => RType::Complex,
-            b"character" => RType::Character,
-            o => panic!("class {}", String::from_utf8_lossy(o)),
-        };
         let strs: Vec<String> = x.iter().map(|s| String::from_utf8_lossy(s).into_owned()).collect();
-        assert_eq!(type_convert(&x), want, "type.convert({strs:?})");
+        let got = type_convert(&x);
+        if let Some(msg) = f[0].strip_prefix(b"ERR:") {
+            let msg = String::from_utf8_lossy(msg);
+            match got {
+                Err(e) => assert_eq!(e.to_string(), msg, "type.convert({strs:?})"),
+                Ok(t) => panic!("type.convert({strs:?}): R stops with {msg:?}, simreads gives {t:?}"),
+            }
+            errs += 1;
+        } else {
+            let want = match f[0] {
+                b"logical" => RType::Logical,
+                b"integer" => RType::Integer,
+                b"numeric" => RType::Double,
+                b"complex" => RType::Complex,
+                b"character" => RType::Character,
+                o => panic!("class {}", String::from_utf8_lossy(o)),
+            };
+            assert_eq!(got, Ok(want), "type.convert({strs:?})");
+        }
         n += 1;
     }
-    assert!(n >= 20000);
+    assert!(n >= min, "{file}: {n} cases");
+    eprintln!("{file}: {n} cases, {errs} where R stops");
 }
 
 #[test]
-fn numeric_field_matches_read_delim() {
+fn type_convert_matches_r() {
+    check_type_convert("typecvt.txt", 20000);
+}
+
+/// Bytes that are not UTF-8 and Unicode white space (R's `isBlankString` with `mbrtowc`).
+#[test]
+fn type_convert_multibyte_matches_r() {
+    check_type_convert("typecvt_mb.txt", 20000);
+}
+
+/// Checks `r_numeric_field` on `value<TAB>field` lines from `ref_rmath.R`.
+fn check_numeric_field(file: &str, min: usize) {
     use simreads::rmath::strtod::r_numeric_field;
-    let d = std::fs::read(PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("tests/data/rmath/numfield.txt"))
-        .expect("run ref_rmath.R first");
+    let d = std::fs::read(
+        PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+            .join("tests/data/rmath")
+            .join(file),
+    )
+    .expect("run ref_rmath.R first");
     let mut n = 0;
     for line in d.split(|&b| b == b'\n').filter(|l| !l.is_empty()) {
         let tab = line.iter().position(|&b| b == b'\t').unwrap();
@@ -259,5 +290,15 @@ fn numeric_field_matches_read_delim() {
         }
         n += 1;
     }
-    assert!(n > 30000);
+    assert!(n > min, "{file}: {n} cases");
+}
+
+#[test]
+fn numeric_field_matches_read_delim() {
+    check_numeric_field("numfield.txt", 30000);
+}
+
+#[test]
+fn numeric_field_multibyte_matches_read_delim() {
+    check_numeric_field("numfield_mb.txt", 3000);
 }

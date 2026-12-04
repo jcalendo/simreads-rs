@@ -147,3 +147,42 @@ ok <- vapply(fields, function(f) {
 }, "")
 writeLines(paste(ok, fields, sep = "\t"), file.path(out, "numfield.txt"))
 cat("typecvt/numfield ok\n")
+
+# 10. The same two, with bytes that are not UTF-8 and Unicode white space. In a UTF-8
+# locale isBlankString() decodes with mbrtowc and tests iswspace, so invalid bytes stop
+# R (where it looks at them) and U+3000 etc. are blank. "ERR" lines carry R's message.
+stopifnot(l10n_info()[["UTF-8"]])
+b <- function(...) rawToChar(as.raw(c(...)))
+mb <- c(b(0xe9), b(0x74, 0x78, 0xe9), b(0xe9, 0x74, 0x78), b(0x31, 0xe9), b(0x20, 0xe9),
+        b(0xe3, 0x80, 0x80), b(0x31, 0xe3, 0x80, 0x80), b(0xe3, 0x80, 0x80, 0x31), b(0xe3, 0x80, 0x80, 0xe9),
+        b(0xc2, 0xa0), b(0x31, 0xc2, 0xa0), b(0xe2, 0x80, 0x87), b(0x31, 0xe2, 0x80, 0x87), b(0xe1, 0x9a, 0x80),
+        b(0xe2, 0x80, 0xa8), b(0xe2, 0x81, 0x9f), b(0x31, 0xe2, 0x80, 0x8a), b(0xef, 0xbb, 0xbf), b(0xc2, 0x85),
+        b(0xed, 0xa0, 0x80), b(0xf4, 0x90, 0x80, 0x80), b(0xf8, 0x88, 0x80, 0x80, 0x80), b(0xc0, 0x80),
+        b(0xe4, 0xb8), b(0x80), b(0xfe), b(0x31, 0x69, 0xe9), b(0x31, 0x2b, 0xe9), b(0x1c), b(0x31, 0x1f),
+        "txé", "中", "1é", "1+2i", "1", "T", "F", "NA", " ", "", "tx1", "2.5", "1i", "0x1p3")
+mb <- unique(mb)
+set.seed(89)
+con <- file(file.path(out, "typecvt_mb.txt"), "wb")
+for (k in 1:20000) {
+  x <- sample(mb, sample(1:4, 1), replace = TRUE)
+  cl <- tryCatch(class(type.convert(x, as.is = TRUE, na.strings = "NA")),
+                 error = function(e) paste0("ERR:", conditionMessage(e)))
+  writeLines(paste(c(cl, sprintf("%d", nchar(x, type = "bytes")), x), collapse = "\t"), con, useBytes = TRUE)
+}
+close(con)
+mbits <- c(rep(c("1", "2", ".", "e", "-", " "), 4), "i", "N", "A", "\v", "\f",
+           rep(c(b(0xe3, 0x80, 0x80), b(0xe1, 0x9a, 0x80), b(0xe2, 0x80, 0xa9), b(0xe2, 0x80, 0x8a)), 2),
+           b(0xc2, 0xa0), b(0xe9), b(0x85), b(0x1c), b(0xe2, 0x80, 0x87), b(0xe4, 0xb8), "é")
+set.seed(90)
+mfields <- unique(vapply(1:8000, function(i) paste(sample(mbits, sample(1:5, 1), replace = TRUE), collapse = ""), ""))
+tf <- tempfile()
+mok <- vapply(mfields, function(f) {
+  writeBin(charToRaw(paste0("id\t", f, "\n")), tf)
+  r <- tryCatch(read.delim(tf, header = FALSE, colClasses = c("character", "numeric"), quote = "",
+                           na.strings = c("NA", "NaN", ""), comment.char = "")$V2, error = function(e) "ERR")
+  if (identical(r, "ERR")) "ERR" else if (is.na(r) && !is.nan(r)) "NA" else sprintf("%.17g", r)
+}, "")
+con <- file(file.path(out, "numfield_mb.txt"), "wb")
+writeLines(paste(mok, mfields, sep = "\t"), con, useBytes = TRUE)
+close(con)
+cat("typecvt_mb/numfield_mb ok\n")

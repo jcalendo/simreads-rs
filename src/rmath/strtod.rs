@@ -8,6 +8,7 @@
 //! exactly.
 
 use super::ld::LD;
+use super::mbcs::is_blank_string;
 
 /// Parses a numeric field the way `read.delim(colClasses = "numeric")` does
 /// (R 4.6.2 src/main/scan.c `fillBuffer` and `extractItem`):
@@ -18,7 +19,11 @@ use super::ld::LD;
 ///   reference harness passes it), is NA;
 /// * otherwise `R_strtod(buf, &endp, NA = FALSE)` must leave only white space.
 ///
-/// Returns `None` where R stops with "scan() expected 'a real'", `Some(None)` for NA,
+/// `isBlankString` decodes UTF-8 (see [`super::mbcs`]): white space such as U+3000 after
+/// a number is allowed, and bytes that are not UTF-8 where R looks at them stop R.
+///
+/// Returns `None` where R stops (with "scan() expected 'a real'" or "invalid multibyte
+/// string"), `Some(None)` for NA,
 /// and `Some(Some(x))` for a number (which can be NaN, e.g. from "nan").
 pub fn r_numeric_field(field: &[u8]) -> Option<Option<f64>> {
     let filtered: Vec<u8>;
@@ -33,8 +38,8 @@ pub fn r_numeric_field(field: &[u8]) -> Option<Option<f64>> {
     }
     match r_strtod5(buf, false) {
         // R backed out: the value is NA_REAL and endp is the whole (blank or not) field
-        (_, None) => is_blank(buf).then_some(None),
-        (v, Some(end)) => is_blank(&buf[end..]).then_some(Some(v)),
+        (_, None) => is_blank_string(buf).ok()?.then_some(None),
+        (v, Some(end)) => is_blank_string(&buf[end..]).ok()?.then_some(Some(v)),
     }
 }
 
@@ -43,11 +48,6 @@ pub fn r_numeric_field(field: &[u8]) -> Option<Option<f64>> {
 pub fn r_strtod(s: &[u8], na: bool) -> (f64, usize) {
     let (v, end) = r_strtod5(s, na);
     (v, end.unwrap_or(0))
-}
-
-/// `isBlankString()` for ASCII input: every byte satisfies C `isspace`.
-pub fn is_blank(s: &[u8]) -> bool {
-    s.iter().all(|&c| isspace(c))
 }
 
 /// C `isspace` for ASCII bytes (C and UTF-8 locales).

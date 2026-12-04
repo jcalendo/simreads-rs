@@ -11,7 +11,10 @@
 //! `R_strtod(NA = TRUE)`, the converting passes `NA = FALSE`), so the
 //! algorithm is ported literally rather than summarised.
 
-use super::strtod::{is_blank, isspace, r_strtod};
+use super::mbcs::{InvalidMultibyte, is_blank_string};
+use super::strtod::{isspace, r_strtod};
+
+type R<T> = Result<T, InvalidMultibyte>;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum RType {
@@ -30,9 +33,9 @@ struct Info {
 }
 
 /// The NA test `typeconvert` applies before converting an element:
-/// empty, an NA string (`isNAstring(tmp, 1)`), or blank.
-fn is_na_elt(s: &[u8]) -> bool {
-    s.is_empty() || s == b"NA" || is_blank(s)
+/// empty, an NA string (`isNAstring(tmp, 1)`), or blank. `isBlankString` can stop R.
+fn is_na_elt(s: &[u8]) -> R<bool> {
+    Ok(s.is_empty() || s == b"NA" || is_blank_string(s)?)
 }
 
 fn is_logical_token(s: &[u8]) -> bool {
@@ -72,111 +75,95 @@ fn strtoi_is_na(s: &[u8]) -> bool {
 }
 
 /// `strtoc(s, &endp, NA, ...)` from io.c; returns the end index.
-fn strtoc_end(s: &[u8], na: bool) -> usize {
+fn strtoc_end(s: &[u8], na: bool) -> R<usize> {
     let (_, e1) = r_strtod(s, na);
-    if is_blank(&s[e1..]) {
-        return s.len();
+    if is_blank_string(&s[e1..])? {
+        return Ok(s.len());
     }
     if s[e1] == b'i' {
         // `if (endp == nptr)` the result is NA and endp stays at nptr
-        return if e1 == 0 { 0 } else { e1 + 1 };
+        return Ok(if e1 == 0 { 0 } else { e1 + 1 });
     }
     let (_, e2) = r_strtod(&s[e1..], na);
     let e2 = e1 + e2;
-    if e2 < s.len() && s[e2] == b'i' { e2 + 1 } else { 0 }
+    Ok(if e2 < s.len() && s[e2] == b'i' { e2 + 1 } else { 0 })
 }
 
-fn real_ok(s: &[u8], na: bool) -> bool {
+fn real_ok(s: &[u8], na: bool) -> R<bool> {
     let (_, e) = r_strtod(s, na);
-    is_blank(&s[e..])
+    is_blank_string(&s[e..])
 }
 
-fn complex_ok(s: &[u8], na: bool) -> bool {
-    let e = strtoc_end(s, na);
-    is_blank(&s[e..])
+fn complex_ok(s: &[u8], na: bool) -> R<bool> {
+    let e = strtoc_end(s, na)?;
+    is_blank_string(&s[e..])
 }
 
-fn ruleout_types(s: &[u8], t: &mut Info) {
+fn ruleout_types(s: &[u8], t: &mut Info) -> R<()> {
     if t.logical {
         if is_logical_token(s) {
             t.integer = false;
             t.real = false;
             t.complex = false;
-            return;
+            return Ok(());
         }
         t.logical = false;
     }
     if t.integer && strtoi_is_na(s) {
         t.integer = false;
     }
-    if t.real && !real_ok(s, true) {
+    if t.real && !real_ok(s, true)? {
         t.real = false;
     }
-    if t.complex && !complex_ok(s, true) {
+    if t.complex && !complex_ok(s, true)? {
         t.complex = false;
     }
+    Ok(())
 }
 
-/// The type `type.convert(x, as.is = TRUE)` returns for a character vector without NA_character_.
-pub fn type_convert(x: &[&[u8]]) -> RType {
+/// The type `type.convert(x, as.is = TRUE)` returns for a character vector without
+/// NA_character_, or the error R stops with: in a UTF-8 locale `isBlankString` decodes
+/// the strings it looks at, and bytes that are not UTF-8 stop R with "invalid
+/// multibyte string". Which strings R looks at depends on the order of the passes.
+pub fn type_convert(x: &[&[u8]]) -> Result<RType, InvalidMultibyte> {
     let mut t = Info {
         logical: true,
         integer: true,
         real: true,
         complex: true,
     };
-    if let Some(s) = x.iter().find(|s| !is_na_elt(s)) {
-        ruleout_types(s, &mut t);
+    // the first element that is not NA screens out types
+    for s in x {
+        if !is_na_elt(s)? {
+            ruleout_types(s, &mut t)?;
+            break;
+        }
     }
-    if t.logical {
-        for s in x.iter().filter(|s| !is_na_elt(s)) {
-            if !is_logical_token(s) {
-                t.logical = false;
-                ruleout_types(s, &mut t);
+    // each pass converts element by element, until one element does not fit
+    type Flag = fn(&mut Info) -> &mut bool;
+    type Fits = fn(&[u8]) -> R<bool>;
+    let passes: [(Flag, Fits, RType); 4] = [
+        (|t| &mut t.logical, |s| Ok(is_logical_token(s)), RType::Logical),
+        (|t| &mut t.integer, |s| Ok(!strtoi_is_na(s)), RType::Integer),
+        (|t| &mut t.real, |s| real_ok(s, false), RType::Double),
+        (|t| &mut t.complex, |s| complex_ok(s, false), RType::Complex),
+    ];
+    for (flag, fits, ty) in passes {
+        if !*flag(&mut t) {
+            continue;
+        }
+        for s in x {
+            if !is_na_elt(s)? && !fits(s)? {
+                *flag(&mut t) = false;
+                ruleout_types(s, &mut t)?;
                 break;
             }
         }
-        if t.logical {
-            return RType::Logical;
+        if *flag(&mut t) {
+            return Ok(ty);
         }
     }
-    if t.integer {
-        for s in x.iter().filter(|s| !is_na_elt(s)) {
-            if strtoi_is_na(s) {
-                t.integer = false;
-                ruleout_types(s, &mut t);
-                break;
-            }
-        }
-        if t.integer {
-            return RType::Integer;
-        }
-    }
-    if t.real {
-        for s in x.iter().filter(|s| !is_na_elt(s)) {
-            if !real_ok(s, false) {
-                t.real = false;
-                ruleout_types(s, &mut t);
-                break;
-            }
-        }
-        if t.real {
-            return RType::Double;
-        }
-    }
-    if t.complex {
-        for s in x.iter().filter(|s| !is_na_elt(s)) {
-            if !complex_ok(s, false) {
-                t.complex = false;
-                ruleout_types(s, &mut t);
-                break;
-            }
-        }
-        if t.complex {
-            return RType::Complex;
-        }
-    }
-    RType::Character
+    Ok(RType::Character)
 }
 
 #[cfg(test)]
@@ -185,7 +172,36 @@ mod tests {
 
     fn tc(v: &[&str]) -> RType {
         let b: Vec<&[u8]> = v.iter().map(|s| s.as_bytes()).collect();
-        type_convert(&b)
+        type_convert(&b).unwrap()
+    }
+
+    /// Checked in R 4.6.2 (en_US.UTF-8): which byte strings stop `type.convert()`.
+    #[test]
+    fn multibyte_matches_r() {
+        use RType::*;
+        let ok: &[(&[&[u8]], RType)] = &[
+            (&[b"tx1", b"tx\xe9"], Character),
+            (&[b"tx1", b"\xe9tx"], Character),
+            (&[b"NA", b"tx2"], Character),
+            (&[b"tx1", b"NA", b"tx3"], Character),
+            (&[b"1\xe3\x80\x80", b"2"], Double),
+            (&[b"\xe3\x80\x80", b"1"], Integer),
+            (&[b"\xc2\xa0", b"1"], Character),
+            (&[b"tx1", b"\xe3\x80\x80"], Character),
+        ];
+        for (x, want) in ok {
+            assert_eq!(type_convert(x), Ok(*want), "{x:x?}");
+        }
+        let err: &[(&[&[u8]], &str)] = &[
+            (&[b"\xe9tx", b"tx1"], "<e9>tx"),
+            (&[b"1", b"\xe9"], "<e9>"),
+            (&[b"1\xe9", b"2"], "<e9>"),
+            (&[b" \xe9", b"2"], "<e9>"),
+        ];
+        for (x, at) in err {
+            let e = type_convert(x).unwrap_err();
+            assert_eq!(e.to_string(), format!("invalid multibyte string at '{at}'"), "{x:x?}");
+        }
     }
 
     /// Expected classes checked in R 4.6.2 with `read.delim()` / `type.convert(as.is = TRUE)`.
