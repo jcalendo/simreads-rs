@@ -38,3 +38,5 @@ __pycache__/
 *.swo
 *~
 .DS_Store
+# left in the working directory when R stops inside Rsubread::scanFasta()
+.Rsubread_sumfile_pid*

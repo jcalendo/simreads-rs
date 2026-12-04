@@ -13,8 +13,13 @@ simplify <- flag("simplify")
 meta <- scanFasta(a[["fasta"]], simplify, quiet = TRUE)
 tab <- read.delim(a[["expr"]], header = FALSE, colClasses = c("character", "numeric"),
                   quote = "", na.strings = c("NA", "NaN", ""), comment.char = "")
-expr <- tab[[2]][match(meta$TranscriptID, tab[[1]])]
-stopifnot(!anyNA(match(meta$TranscriptID, tab[[1]])))
+i <- match(meta$TranscriptID, tab[[1]])
+if (anyNA(i)) {
+  # scanFasta() mangled names (a quote, a tab, a line break...): give the levels in file
+  # order, so that simReads() itself shows what it does with them.
+  cat("NOTE: names from scanFasta() not in the expression table; levels in file order\n")
+  expr <- tab[[2]]
+} else expr <- tab[[2]][i]
 qref <- if (nzchar(a[["qref"]])) a[["qref"]] else NULL
 set.seed(as.integer(a[["seed"]]))
 res <- simReads(a[["fasta"]], expr, a[["prefix"]], library.size = num("lib"), read.length = num("rl"),

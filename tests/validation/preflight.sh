@@ -22,11 +22,16 @@ if [ "${SIMREADS_PREFLIGHT_TOKEN:-}" != "$PPID" ]; then
     v <- as.character(packageVersion('Rsubread'))
     if (v != '$want') stop('Rsubread ', v, ' installed; pinned version is $want')
     if (!identical(RNGkind()[1:3], c('Mersenne-Twister', 'Inversion', 'Rejection'))) stop('non-default RNGkind')
-    if (!l10n_info()[['UTF-8']]) stop('R is not running in a UTF-8 locale')" >/dev/null 2>"$pf_err"; then
+    if (!l10n_info()[['UTF-8']]) stop('R is not running in a UTF-8 locale')
+    cat(R.version.string, R.version[['platform']], paste('Rsubread', v), Sys.getlocale('LC_CTYPE'), sep = ', ')" \
+      >"$pf_err.out" 2>"$pf_err"; then
     echo "preflight: R/Rsubread check failed: $(cat "$pf_err")" >&2
-    rm -f "$pf_err"; exit 2
+    rm -f "$pf_err" "$pf_err.out"; exit 2
   fi
-  rm -f "$pf_err"
+  # the reference build, once per run, for the log
+  pf_rev="$(git -C "$here" describe --always --dirty 2>/dev/null)"
+  echo "preflight: $(cat "$pf_err.out"); $("$bin" --version 2>/dev/null)${pf_rev:+ (git $pf_rev)}"
+  rm -f "$pf_err" "$pf_err.out"
 fi
 export SIMREADS_PREFLIGHT_TOKEN=$$
 # gzip -dc decompresses a path on every platform; Apple's zcat does not (it looks for FILE.gz.Z).

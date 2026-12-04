@@ -74,6 +74,11 @@ for r in R1 R2; do
 done
 [ -f "${ref}_R2.fastq.gz" ] || [ ! -f "${rs}_R2.fastq.gz" ] || { ok=0; echo "  unexpected R2"; }
 cmp -s "$ref.counts.tsv" "$rs.counts.tsv" || { ok=0; echo "  counts table differs"; }
+# Rsubread's C code warns about replicate sequences with non-zero levels; simreads must give the same count
+dupw() { grep -o 'there are [0-9]* transcripts that have replicate sequences' "$1"; }
+[ "$(dupw "$ref.log")" = "$(dupw "$rs.log")" ] || { ok=0; echo "  replicate-sequence warning differs: R '$(dupw "$ref.log")', simreads '$(dupw "$rs.log")'"; }
+# ref_sim.R's fallback for names scanFasta() mangled must never be part of a passing case
+grep -q '^NOTE: names from scanFasta' "$ref.log" && { ok=0; echo "  R needed the expression-table fallback (names differ)"; }
 nreads=$(( $(wc -l < "${rs}_R1.fq" 2>/dev/null || echo 0) / 4 ))
 md5s=""
 for f in "${rs}"_R1.fq "${rs}"_R2.fq; do [ -f "$f" ] && md5s="$md5s $(basename "$f")=$( (md5sum < "$f" 2>/dev/null || md5 -q < "$f") | cut -c1-32)"; done
