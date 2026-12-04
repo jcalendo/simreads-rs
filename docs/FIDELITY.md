@@ -147,8 +147,25 @@ not through zlib's `gzgets`. `simreads` reproduces it step by step:
 * `library.size` and `read.length` are rounded with `as.integer(x + 0.5)`.
 * `fragment.length.min`/`max` may be fractional: R checks them as given
   (`min < read.length`, `min > max`), and `.simFragments()` then truncates them
-  with `as.integer()`. Values that are NA after `as.integer()` (non-finite or
-  outside the int range) are refused.
+  with `as.integer()`. A value that is NA after `as.integer()` (non-finite or
+  outside the int range) makes `seq.int()` stop R with "'from' must be a
+  finite number" (min) or "'to' must be a finite number" (max); `simreads`
+  stops with the same message.
+* Parameters for which `.simFragments()` produces NaN probabilities stop R in
+  `rmultinom()` or `sample.int()` with "NA in probability vector":
+  `fragment.length.sd` of 0, ±Inf or NaN, an infinite mean, an infinite
+  expression level, or an `sd` so small that `exp(dgamma(...) - mean(...))`
+  overflows (for example `sd <= 3.25` at mean 180). `simreads` reaches the
+  same error by the same arithmetic. A negative `sd` works as its absolute
+  value (it is squared), in both.
+* Where a short transcript's row indexes `frag.len` past its end,
+  `.simFragments()` gives NA fragment lengths and start positions, and
+  `.C()` refuses them: "NAs in foreign function call (arg 6)". `simreads`
+  stops with that message.
+* Errors come in R's order: R-level checks, then `scanFasta()`, then
+  `.simFragments()` and `.C()`'s argument check, and only then the C code,
+  which reads the quality reference (so a bad quality file is reported only
+  when everything before it succeeds).
 * `strandSpecific` is accepted if it equals 0, 1 or 2 (`%in% c(0,1,2)`), so
   `1.0` and `-0` are valid.
 
@@ -210,7 +227,10 @@ and does not guess:
   Rsubread's behaviour is well defined, but `simreads` still refuses it.
 * A quality reference whose last line has no trailing `\n` but exactly
   `read.length` bytes: upstream stores it without a NUL terminator, so it
-  prints heap garbage.
+  prints heap garbage. (If a later chunk of the file has the wrong length,
+  Rsubread stops with "all your quality strings must be N-byte long" first,
+  and so does `simreads`: for example 249-byte lines with `read.length = 249`,
+  which `fgets` returns as 249 bytes and then `"\n"`.)
 * Bytes ≥ 0x80 in a sequence, unless the reads are single-end with
   `strandSpecific = 1`. Rsubread's reverse complement looks bytes up in a
   table with a (signed) `char` index, which reads outside the table for them;

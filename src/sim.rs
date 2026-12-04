@@ -313,19 +313,18 @@ pub fn prepare(cfg: &SimConfig) -> Result<Prepared> {
     if fmin > fmax {
         bail!("Maximum fragment length must be greater than or equal to the minimum fragment length.");
     }
-    let r_as_integer = |x: f64, what: &str| -> Result<i32> {
+    // as.integer() gives NA outside the int range, and .simFragments()'s
+    // seq.int(fragment.length.min, fragment.length.max) then stops R.
+    let r_as_integer = |x: f64, arg: &str, what: &str| -> Result<i32> {
         if !(x > -2147483649.0 && x < 2147483648.0) {
-            bail!("{what} = {x} is NA after as.integer() in R; not supported");
+            bail!("'{arg}' must be a finite number ({what} = {x} is NA after as.integer() in R's .simFragments())");
         }
         Ok(x.trunc() as i32)
     };
-    let fragment_length_min = r_as_integer(fmin, "fragment.length.min")?;
-    let fragment_length_max = r_as_integer(fmax, "fragment.length.max")?;
+    let fragment_length_min = r_as_integer(fmin, "from", "fragment.length.min")?;
+    let fragment_length_max = r_as_integer(fmax, "to", "fragment.length.max")?;
     if !(cfg.fragment_length_mean >= 1.) {
         bail!("Mean fragment length must be >= 1");
-    }
-    if !cfg.fragment_length_sd.is_finite() || cfg.fragment_length_sd == 0.0 {
-        bail!("fragment.length.sd must be finite and non-zero (Rsubread's behaviour is undefined otherwise)");
     }
     // strandSpecific %in% c(0, 1, 2)
     let strand_specific = match cfg.strand_specific {
@@ -428,23 +427,26 @@ fn prepare_with_fasta(
     if max_e == 0. {
         bail!("The specified transcript expression levels are all zero.");
     }
-    if expr.iter().any(|v| !v.is_finite()) {
-        bail!("infinite expression levels are not supported");
-    }
 
-    let quals = if cfg.simulate_sequencing_error {
+    // R checks the quality reference's path (`.check_and_NormPath(mustWork = TRUE)`) before
+    // `.simFragments()`; the C code reads the file after `.C()` has checked its arguments.
+    let qsrc = if cfg.simulate_sequencing_error {
         match &cfg.quality_reference {
-            Some(p) => load_quality_strings(QualitySource::File(p), read_length as usize)?,
+            Some(p) => {
+                std::fs::metadata(p)
+                    .map_err(|_| anyhow::anyhow!("Error: cannot open reference quality file '{}'", p.display()))?;
+                QualitySource::File(p)
+            }
             None => match read_length {
-                75 => load_quality_strings(QualitySource::Embedded(QUAL_75), 75)?,
-                100 => load_quality_strings(QualitySource::Embedded(QUAL_100), 100)?,
+                75 => QualitySource::Embedded(QUAL_75),
+                100 => QualitySource::Embedded(QUAL_100),
                 _ => bail!(
                     "To simulate sequencing errors in reads that are neither 100-bp nor 75-bp long, you need to provide a file containing reference quality strings of the same length as the output reads."
                 ),
             },
         }
     } else {
-        Vec::new()
+        QualitySource::None
     };
 
     // --- the random stream, exactly as in R ---
@@ -467,5 +469,6 @@ fn prepare_with_fasta(
     };
     let frags = sim_fragments(&mut rng, &lengths, &expr, &fp)?;
     let mr = MyRand::srand_from_r(&mut rng);
+    let quals = load_quality_strings(qsrc, read_length as usize)?;
     Ok((quals, frags, mr))
 }

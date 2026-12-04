@@ -102,7 +102,7 @@ sed 's/$/\r/' "$O/e.tsv" > "$O/ev_crlf.tsv"
 awk -F'\t' 'NR==2{$2="abc"}1' OFS='\t' "$O/e.tsv" > "$O/ev_nonnum.tsv"
 for t in ev_subnormal ev_dominant ev_syntax ev_crlf ev_bom; do run $t "fasta=$fa" expr=$O/$t.tsv seed=40 lib=2000 truth=1; done
 run ev_negative  "fasta=$fa" expr=$O/ev_negative.tsv seed=41 lib=100 "rerr=Negative expression values are not allowed" "serr=Negative expression values are not allowed"
-run ev_inf       "fasta=$fa" expr=$O/ev_inf.tsv seed=41 lib=100 "rerr=rmultinom" "serr=infinite expression levels are not supported"
+run ev_inf       "fasta=$fa" expr=$O/ev_inf.tsv seed=41 lib=100 "rerr=NA in probability vector" "serr=NA in probability vector"
 run ev_overflow  "fasta=$fa" expr=$O/ev_overflow.tsv seed=41 lib=100 "rerr=NA in probability vector" "serr=NA in probability vector"
 run ev_allna     "fasta=$fa" expr=$O/ev_allna.tsv seed=41 lib=100 "rerr=expression levels are all zero" "serr=expression levels are all zero"
 run ev_nonnum    "fasta=$fa" expr=$O/ev_nonnum.tsv seed=41 lib=100 "rerr=expected 'a real', got 'abc'" "serr='abc' is not a number"
@@ -116,11 +116,12 @@ run max_lt_min   $E seed=42 min=200 max=150 lib=100 "rerr=Maximum fragment lengt
 run mean_lt1     $E seed=42 mean=0.5 lib=100 "rerr=Mean fragment length must be >= 1" "serr=Mean fragment length must be >= 1"
 run mean_nan     $E seed=42 mean=NaN lib=100 "rerr=missing value where TRUE/FALSE needed" "serr=Mean fragment length must be >= 1"
 run min_nan      $E seed=42 min=NaN lib=100 "rerr=missing value where TRUE/FALSE needed" "serr=missing value where TRUE/FALSE needed"
-run max_inf      $E seed=42 max=Inf lib=100 "rerr=seq.int" "serr=fragment.length.max = inf is NA after as.integer"
+run max_inf      $E seed=42 max=Inf lib=100 "rerr='to' must be a finite number" "serr='to' must be a finite number"
+run minmax_3e9   $E seed=42 min=3e9 max=4e9 lib=100 "rerr='from' must be a finite number" "serr='from' must be a finite number"
 # sd = 0 or Inf: sd = 0 makes R's dgamma NaN (scale 0); sd = Inf makes it -Inf everywhere (shape 0) and the
-# mean-centring in .simFragments() turns that into NaN. Either way rmultinom stops; simreads refuses up front
-run sd_zero      $E seed=42 sd=0 lib=100 "rerr=rmultinom" "serr=fragment.length.sd must be finite and non-zero"
-run sd_inf       $E seed=42 sd=Inf lib=100 "rerr=rmultinom" "serr=fragment.length.sd must be finite and non-zero"
+# mean-centring in .simFragments() turns that into NaN. Either way rmultinom stops, and so does simreads
+run sd_zero      $E seed=42 sd=0 lib=100 "rerr=NA in probability vector" "serr=NA in probability vector"
+run sd_inf       $E seed=42 sd=Inf lib=100 "rerr=NA in probability vector" "serr=NA in probability vector"
 # --- malformed FASTA files in a simulation (scanFasta()'s checks, run by simReads())
 fasim() { local f=$1; shift
   Rscript -e "m <- tryCatch(Rsubread::scanFasta('$root/tests/data/edge/$f.fa', FALSE, quiet=TRUE), error=function(e) NULL)

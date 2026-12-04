@@ -45,7 +45,7 @@ run rl150_q   $YE seed=150 rl=150 min=150 max=600 mean=300 sd=60 qref=$O/q150.tx
 run rl248_q   $YE seed=248 rl=248 min=248 max=800 mean=400 sd=80 qref=$O/q248.txt lib=20000 pe=1
 # a 249-byte string fills fgets's buffer, so upstream sees a 249-byte string without its newline and
 # then an empty one: Rsubread reports the length error, simreads the missing newline
-run rl249_q   $YE seed=249 rl=249 min=249 max=800 mean=400 sd=80 qref=$O/q249.txt lib=2000 "rerr=quality strings must be 249-byte long" "serr=not terminated by a newline"
+run rl249_q   $YE seed=249 rl=249 min=249 max=800 mean=400 sd=80 qref=$O/q249.txt lib=2000 "rerr=quality strings must be 249-byte long" "serr=quality strings must be 249-byte long"
 run rl250_q   $YE seed=250 rl=250 min=250 max=800 mean=400 sd=80 qref=$O/q250.txt lib=20000 "rerr=quality strings must be 250-byte long" "serr=quality strings must be 250-byte long"
 run rl250_noerr $YE seed=251 rl=250 min=250 max=800 mean=400 sd=80 err=0 lib=20000 pe=1 truth=1
 run rl150_noq $YE seed=152 rl=150 min=150 max=600 mean=300 sd=60 lib=100 "rerr=neither 100-bp nor 75-bp long" "serr=neither 100-bp nor 75-bp long"

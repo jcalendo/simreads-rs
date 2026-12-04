@@ -134,8 +134,12 @@ pub fn sim_fragments(
         for (pos, &r) in short.iter().enumerate() {
             let idx = frag_len_short[pos];
             if idx < 1 || idx as usize > frag_len_n {
+                // frag.len[FragLenShort] is NA (a short transcript whose length is not one
+                // of the resampled fragment lengths), so StartPosition is NA too, and .C()
+                // refuses it before any C code runs.
                 bail!(
-                    "a fragment length index is out of range; Rsubread's behaviour is undefined here (NA fragment length)"
+                    "NAs in foreign function call (arg 6): R's .simFragments() gives NA fragment lengths and start \
+                     positions here (a transcript shorter than fragment.length.min received fragments)"
                 );
             }
             frag[r] = frag_len[(idx - 1) as usize] as u32;

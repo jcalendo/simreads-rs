@@ -105,6 +105,7 @@ pub fn load_quality_strings(src: QualitySource, read_length: usize) -> Result<Ve
     };
     let mut out = Vec::new();
     let mut line = Vec::new();
+    let mut unterminated = false;
     loop {
         let rline = rd.gets(MAX_SIMULATION_READ_LEN, &mut line)?;
         if rline < 1 {
@@ -117,19 +118,20 @@ pub fn load_quality_strings(src: QualitySource, read_length: usize) -> Result<Ve
         } else {
             bail!("Error: all your quality strings must be {read_length}-byte long.");
         }
-        if !ends_nl {
-            // Upstream stores these bytes without a NUL terminator and prints them with
-            // "%s": undefined behaviour (heap garbage may follow). Not emulable.
-            bail!(
-                "the quality reference file has a quality string that is not terminated by a newline \
-                 (e.g. a last line without '\\n'). Rsubread's output is undefined for such a file; \
-                 please end every line with a newline."
-            );
-        }
-        if rline != read_length + 1 {
-            bail!("Error: all your quality strings must be {read_length}-byte long.");
-        }
+        // Upstream stores a string without '\n' with no NUL terminator and prints it with
+        // "%s": undefined behaviour (heap garbage may follow), so it is refused below. But
+        // Rsubread reads the whole file first: a later chunk of the wrong length stops it
+        // with the message above (for example 249-byte lines with read.length = 249, which
+        // fgets returns as 249 bytes, then "\n").
+        unterminated |= !ends_nl;
         out.push(line[..read_length].to_vec());
+    }
+    if unterminated {
+        bail!(
+            "the quality reference file has a quality string that is not terminated by a newline \
+             (e.g. a last line without '\\n'). Rsubread's output is undefined for such a file; \
+             please end every line with a newline."
+        );
     }
     Ok(out)
 }
