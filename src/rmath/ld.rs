@@ -53,6 +53,15 @@ impl LD {
     }
     #[inline]
     pub fn div(self, o: LD) -> LD {
+        match div_normal(self.0.to_bits(), o.0.to_bits()) {
+            Some(bits) => LD(X87DoubleExtended::from_bits(bits)),
+            None => self.div_apfloat(o),
+        }
+    }
+    /// Division by `rustc_apfloat` (bit-serial, but complete: zeros, subnormals, infinities,
+    /// NaNs, overflow and underflow).
+    #[inline]
+    pub fn div_apfloat(self, o: LD) -> LD {
         LD((self.0 / o.0).value)
     }
     #[inline]
@@ -90,6 +99,125 @@ impl LD {
     #[inline]
     pub fn eq_f64(self, x: f64) -> bool {
         self.0 == LD::from_f64(x).0
+    }
+}
+
+const EXP_MASK: u128 = 0x7fff << 64;
+const INT_BIT: u64 = 1 << 63;
+
+/// Correctly rounded (to nearest, ties to even) x87 extended division `a / b` of raw
+/// 80-bit patterns, for the common case: both operands normal, and a normal result.
+/// Returns None otherwise; the caller then uses `rustc_apfloat`.
+///
+/// With significands `ma`, `mb` in [2^63, 2^64), the quotient's 64-bit significand is
+/// `q = floor(ma * 2^63 / mb)` if `ma >= mb` (else `floor(ma * 2^64 / mb)`, one binade
+/// lower); the round bit and the sticky bit come from the remainder.
+#[inline]
+fn div_normal(a: u128, b: u128) -> Option<u128> {
+    let (ea, eb) = (((a & EXP_MASK) >> 64) as i32, ((b & EXP_MASK) >> 64) as i32);
+    let (ma, mb) = (a as u64, b as u64);
+    // normal: exponent neither all zeros nor all ones, explicit integer bit set
+    if !(1..=0x7ffe).contains(&ea) || !(1..=0x7ffe).contains(&eb) || ma & INT_BIT == 0 || mb & INT_BIT == 0 {
+        return None;
+    }
+    let (num, mut e) = if ma >= mb {
+        ((ma as u128) << 63, ea - eb + 16383)
+    } else {
+        ((ma as u128) << 64, ea - eb + 16382)
+    };
+    let (q, r) = (num / mb as u128, num % mb as u128);
+    let mut q = q as u64; // in [2^63, 2^64)
+    let r2 = r << 1;
+    let round = r2 >= mb as u128;
+    let sticky = r2 != mb as u128 && r != 0;
+    if round && (sticky || q & 1 == 1) {
+        q = q.wrapping_add(1);
+        if q == 0 {
+            q = INT_BIT;
+            e += 1;
+        }
+    }
+    if !(1..=0x7ffe).contains(&e) {
+        return None;
+    }
+    let sign = (a ^ b) & (1 << 79);
+    Some(sign | ((e as u128) << 64) | q as u128)
+}
+
+#[cfg(test)]
+mod div_tests {
+    use super::*;
+
+    struct X(u64);
+    impl X {
+        fn next(&mut self) -> u64 {
+            self.0 ^= self.0 << 13;
+            self.0 ^= self.0 >> 7;
+            self.0 ^= self.0 << 17;
+            self.0
+        }
+    }
+
+    /// The fast division equals `rustc_apfloat` bit for bit, over random 80-bit patterns
+    /// (all classes, including unnormals and pseudo-denormals), random normal significands
+    /// with nearby exponents, and significands chosen to make the quotient a tie or nearly one.
+    #[test]
+    fn fast_div_matches_apfloat() {
+        let mut x = X(0x2545F4914F6CDD1D);
+        let mut fast = 0usize;
+        for i in 0..3_000_000u64 {
+            let (a, b) = match i % 4 {
+                0 => (
+                    x.next() as u128 | ((x.next() as u128 & 0xffff) << 64),
+                    x.next() as u128 | ((x.next() as u128 & 0xffff) << 64),
+                ),
+                1 => {
+                    let ea = 16383 + (x.next() % 200) as u128 - 100;
+                    let eb = 16383 + (x.next() % 200) as u128 - 100;
+                    (
+                        (ea << 64) | (x.next() | INT_BIT) as u128 | ((x.next() as u128 & 1) << 79),
+                        (eb << 64) | (x.next() | INT_BIT) as u128,
+                    )
+                }
+                2 => {
+                    // b's significand has few bits, so ma/mb often terminates within 65 bits (ties)
+                    let mb = (INT_BIT | ((x.next() % 64) << 57)) as u128;
+                    let k = x.next() % 4096;
+                    let ma = ((mb as u64).wrapping_mul(k | 1) | INT_BIT) as u128;
+                    ((16383u128 << 64) | ma, (16383u128 << 64) | mb)
+                }
+                _ => {
+                    // exponents near the overflow / underflow limits
+                    let ea = if x.next().is_multiple_of(2) {
+                        0x7ffe - (x.next() % 3) as u128
+                    } else {
+                        1 + (x.next() % 3) as u128
+                    };
+                    let eb = 16383 + (x.next() % 5) as u128 - 2;
+                    let eb = if x.next().is_multiple_of(2) {
+                        eb
+                    } else {
+                        0x7ffe - eb + 1
+                    };
+                    (
+                        (ea << 64) | (x.next() | INT_BIT) as u128,
+                        (eb << 64) | (x.next() | INT_BIT) as u128,
+                    )
+                }
+            };
+            let (la, lb) = (LD::from_bits80(a), LD::from_bits80(b));
+            let want = la.div_apfloat(lb);
+            let got = la.div(lb);
+            if div_normal(a, b).is_some() {
+                fast += 1;
+            }
+            let (w, g) = (want.to_bits80(), got.to_bits80());
+            assert!(
+                w == g || (want.is_nan() && got.is_nan()),
+                "{a:#x} / {b:#x}: apfloat {w:#x}, fast {g:#x}"
+            );
+        }
+        assert!(fast > 1_500_000, "fast path taken only {fast} times");
     }
 }
 
