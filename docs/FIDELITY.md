@@ -116,7 +116,7 @@ not through zlib's `gzgets`. `simreads` reproduces it step by step:
   lines and its own message.
 * Rsubread reads a missing header or trailer byte as -1 and carries on, and
   never checks CRC32 or ISIZE: a trailer cut short, a header cut short after its
-  FLG byte (an empty input if it is the first member), and bytes after the last
+  FLG byte (an empty input if it is the first member), and bytes after a
   member that do not start a gzip header but inflate (Rsubread inflates them as raw
   deflate data after `inflateReset()`) to nothing, are read as Rsubread reads them:
   up to the end of the input (e.g. `XX` then a partial block), or up to the end of
@@ -294,9 +294,10 @@ and does not guess:
   stops R with "NAs in foreign function call (arg 4)" (logical, integer),
   "NA/NaN/Inf in foreign function call (arg 4)" (double) or "complex NA/NaN/Inf
   in foreign function call (arg 4)" (complex) when a name converts to NA or a
-  non-finite number; when the names pass, its check of the read positions (6th
-  argument, "NAs in foreign function call (arg 6)") still stops R before C runs.
-  `simreads` gives all of those messages. Which name sets are
+  non-finite number. When the names pass and `.simFragments()` produced NA read
+  positions, `.C()`'s check of its 6th argument ("NAs in foreign function call
+  (arg 6)") stops R before C runs. `simreads` gives all of those messages.
+  Otherwise R crashes in C, and `simreads` refuses. Which name sets are
   converted is decided by a literal port of `type.convert()`
   (src/rmath/typecvt.rs). The rules are subtle and depend on order: `{TRUE, 1}`
   and `{true, false}` stay text, while `{T, F}`, `{0x1p3, 1}` and `{" ", 1}` do

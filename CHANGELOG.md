@@ -11,7 +11,7 @@ the pinned Rsubread version.
 
 Inputs that R handles in a well-defined way are now emulated instead of refused, and
 where R stops with an error, `simreads` stops with R's message, in R's order. Each was
-reproduced in R 4.6.2 / Rsubread 2.28.0 first (docs/FIDELITY.md §5a, §7):
+reproduced in R 4.6.2 / Rsubread 2.28.0 first (docs/FIDELITY.md §3, §5a, §7):
 
 - A transcript named `NA` is accepted (R passes it to C as the string `"NA"`).
 - Transcript names that are not UTF-8 are accepted where R never decodes them, and
@@ -85,6 +85,21 @@ reproduced in R 4.6.2 / Rsubread 2.28.0 first (docs/FIDELITY.md §5a, §7):
   string without `\n` is refused only after the whole file loads (R reports a later
   wrong-length chunk first, e.g. 249-byte lines at read length 249).
 
+### Performance
+
+Simulated output is unchanged: `golden.sh` against `76e2cfb` gives identical output
+on all 29 simulation cases, and every R suite passes (docs/VALIDATION.md §7).
+Measured on Linux with an i7-1360P (docs/BENCHMARKS.md), branch head `d38dfd8`
+against `76e2cfb`; yeast 1M pairs with defaults is unchanged (1.11 s):
+
+- `scan` computes MD5s on worker threads and writes its table without `format!`:
+  GENCODE 3.59 s → 1.35 s.
+- Transcripts are hashed for the replicate warning in the background from load on;
+  FASTA lines are parsed without copies, with one name index; an exact fast path for
+  the long-double division; large buffers are left to the OS at exit. GENCODE 1M
+  pairs with 1 thread and level 1: 4.68 s → 2.62 s; GENCODE 10M pairs with defaults:
+  13.28 s → 12.94 s.
+
 ### Changed
 
 - The default `--compression-level` is now 5 (was 6). libdeflate level 5 gives files
@@ -95,10 +110,12 @@ reproduced in R 4.6.2 / Rsubread 2.28.0 first (docs/FIDELITY.md §5a, §7):
 
 ### Added
 
-- `tests/validation/run_compat.sh`: 189 differential cases at the edges of
-  `simReads()`: CRLF FASTA, 19 transcript-name sets, a fragment-length sweep, short
-  transcripts, quality-file quirks, argument boundaries, gzip containers and the
-  empty-line merge corpus in simulations.
+- `tests/validation/run_compat.sh`: 249 differential cases (the script's count) at the edges of
+  `simReads()`: CRLF FASTA, 27 transcript-name sets, a fragment-length sweep, short
+  transcripts, quality-file quirks, argument boundaries and R's argument errors, paths,
+  gzip containers and the empty-line merge corpus in simulations. 17 more edge FASTA
+  files (44 in all) for messages after the line-width error, raw name bytes and gzip
+  headers, trailers and data after a member.
 - Fuzzers: `ref_frag_fuzz.R` (1,500 seeded `.simFragments()` cases, checked by
   `cargo test`) and `fuzz_sim.py` (end-to-end random FASTA, levels, quality files and
   arguments through `diff_sim.sh`; 500 cases per run).
@@ -114,7 +131,7 @@ reproduced in R 4.6.2 / Rsubread 2.28.0 first (docs/FIDELITY.md §5a, §7):
 
 - Test harness: a case where R and `simreads` both fail now passes only if it names
   the expected error on each side (`rerr=`/`serr=` in `diff_sim.sh`); before, any
-  shared failure passed. The simulation grid grows from 72 to 120 cases: the
+  shared failure passed. The simulation grid grows from 72 to 121 cases: the
   `stirlerr()` branches reached by fragment mean/sd ratios 2.5–2.9, extreme and
   malformed expression values, every argument check in `simReads()`, malformed FASTA
   files in a simulation, quality files ignored without sequencing errors, and

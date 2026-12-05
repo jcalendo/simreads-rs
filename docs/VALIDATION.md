@@ -296,6 +296,82 @@ error, returns the 12-row table and creates **no** FASTQ files. A valid
 that empty files are created; it is corrected. `simreads` exits with status
 1 and also creates no files.
 
+### 7. Compatibility hardening and fuzzing (Linux, 2026-12-04, branch `perf-and-compat`)
+
+After the performance work on this branch, new tests looked for inputs where
+`simreads` and R disagree. Where R behaves in a well-defined way, `simreads`
+now emulates it, including R's error messages and the order in which R stops
+(CHANGELOG.md, FIDELITY.md §3, §5a, §7). Where R crashes, hangs or reads
+freed memory, `simreads` still refuses.
+
+**New suites and fuzzers.**
+
+| Suite | What it covers | Size |
+|---|---|---|
+| `run_compat.sh` (inputs from `make_compat_inputs.py`) | CRLF FASTA; 27 transcript-name sets (NA, Latin-1, UTF-8, U+00A0/U+3000, 996 bytes, byte-order mark, names that `type.convert()` makes numeric); fragment-length sweep (sd 1–8 by 0.25, extreme means, min = max, max far above the longest transcript, sd 0/Inf/NaN/negative); short transcripts; the quality-file sniff quirk; argument boundaries and R's argument errors; paths (`~`, missing, directories, tabs, 990+ characters, invalid UTF-8, read-only working directory); unusual gzip containers; the empty-line gzip corpus inside a simulation | 249 cases |
+| `fuzz_sim.py` | random FASTA (line widths 1–997, IUPAC, lowercase, odd bytes, blank lines, CRLF, gzip, duplicates, odd names), expression tables, quality files and arguments, each through `diff_sim.sh`; a case where both fail must match a named pair of errors | 500 cases per seed |
+| `ref_frag_fuzz.R` + `tests/fragments_vs_r.rs` | `.simFragments()`: 1–100,000 transcripts, lengths 1–10,000, log-normal, sparse, tied, subnormal and huge levels, wide parameters; the table, the RNG position afterwards, or R's error message | 1,500 cases |
+| `ref_rmath.R` section 11 + `literal_matches_as_numeric` | R's `as.numeric()` on decimal strings, against the `R_strtod` port | 130,020 values |
+| Edge FASTA files (`make_edge_fastas.py`) | 16 files added: messages after the line-width error, raw name bytes, gzip headers and trailers cut short, data after a member | 43 files, 86 cases (a 44th, `gz_after_stream_end_many.fa.gz`, was added after the final run and passes 2/2 against R) |
+
+**Review rounds.** Nine rounds of independent review were run, each with
+adversarial verification: every claimed difference had to be reproduced in R
+by a second agent. Rounds 7–9 also ran fresh fuzzers against R:
+- 1,200 simulation cases on new seeds;
+- about 250 transcript-name sets;
+- about 500 gzip files with data after a member, including data across the
+  1 MiB input-buffer refill and the 300,000-byte preload, and a 4 GiB file.
+
+| Round | Confirmed differences | Fixed in |
+|---|---|---|
+| 1 (whole branch) | R's error order, replicate warning, multibyte message; then R's number parser for arguments | `e77b107`, `158c76f` |
+| 2 | 9 | `f27c52a` |
+| 3 | about 12 (some documented instead) | `d7e9a2d` |
+| 4 | 4 | `6287e9a` |
+| 5 | 3 | `2c019b8` |
+| 6 | 3 | `ccaa363` |
+| 7 | 3 | `4ce4047` |
+| 8 | 2 (a 4 GiB length wrap from round 6's gzip fix `ccaa363`, quadratic re-buffering from round 7's `4ce4047`) | `d38dfd8` |
+| 9 | 0 | |
+
+The counts per round come from the review notes of this work, which are not
+in the repository. The round 7–9 fuzzers were run from scratch directories and
+are not committed. Each fix has a regression case in `run_compat.sh`, the edge
+corpus or the unit tests. The exception is the round-8 fix: the edge file
+`gz_after_stream_end_many.fa.gz` (5,000 garbage streams) checks its result, but
+the 4 GiB wrap and the quadratic time were checked once by hand (a 4 GiB file
+against R, and 200,000 streams in 0.04 s instead of 35.8 s). The one other
+commit, `e7fb4cd`, updated a test expectation in `run_extras.sh`: since `d7e9a2d`,
+`simreads` gives R's own seed message.
+
+**Final run.** All suites were run against R 4.6.2 / Rsubread 2.28.0 on the
+Linux machine of §6, at commit `d38dfd8`.
+
+| Suite | Result |
+|---|---|
+| `cargo test --release` | 30/30 pass |
+| Edge-case FASTA scans | 86/86 pass |
+| Gzip corpus with empty lines | 240/240 pass |
+| Simulation grid | 121/121 pass |
+| Extra checks (`run_extras.sh`) | 35/35 pass (the log has a 36th PASS line, the R reference run) |
+| Real quality references | 6/6 pass |
+| Yeast-scale datasets | 11/11 pass |
+| `run_compat.sh` | 249/249 pass (the log has a 250th PASS line, the `defaults` reference run that `defaults_minimal` uses) |
+| `fuzz_sim.py`, seed 20261204 | 500/500 pass (96 where both fail with the same named error) |
+| Real data: 4 scans and 10 sims, including GENCODE 10M pairs | 14/14 pass |
+
+The manifest is `tests/validation/golden/linux-x86_64-2026-12-04-d38dfd8.tsv`,
+with 1,315 rows. It has every row of `linux-x86_64-2026-12-04.tsv` (commit
+`c25d969`). All 123 shared simulations and all shared scan and error rows are
+unchanged. The one row that differs is R's own `rmultinom.txt` reference file,
+which gained the 12 division vectors described below. The 802 new rows come
+from:
+- `fuzz_sim.py` (500);
+- `run_compat.sh` (244);
+- the 16 new edge FASTA files (52);
+- 5 new R reference files;
+- 1 new grid case (`minmax_3e9`).
+
 ## Where validation is thin (known gaps)
 
 * **Platform.** Tested on x86_64 Linux with glibc 2.39 and on x86_64 macOS 15
@@ -304,11 +380,11 @@ that empty files are created; it is corrected. `simreads` exits with status
   Windows, other glibc versions and musl. `simreads` calls the system's
   `exp`, `log`, `pow`, `lgamma` etc. as R does, so another libm, `long double`
   format or compiler could change results. See "Cross-platform gaps" below.
-* **Test sensitivity.** In a mutation check, a deliberate change to one
-  long-double division in `rmultinom` was *not* caught by `rmultinom_matches`.
-  That operation rarely changes the rounded result, so it is protected only by
-  being a literal port. Other mutations tried (for example in `cumsum`) were
-  caught.
+* **Test sensitivity.** A deliberate change to one long-double division in
+  `rmultinom` was once *not* caught by `rmultinom_matches`. Closed in §7:
+  `ref_rmath.R` now has 12 vectors where `size * pp` lands on 30, where
+  `rbinom` switches between inversion and BTPE. Doing the division in double
+  then picks the other algorithm, and the mutated build fails on all 12.
 * **Parameter ranges.** Library sizes were tested up to 10⁷ (Rsubread allows
   10⁸). Read lengths 10–250 and quality references of 50, 75, 100, 101, 125,
   150 and 248–250 bp were tested. Fragment-length shapes are covered by the
@@ -323,13 +399,19 @@ that empty files are created; it is corrected. `simreads` exits with status
   `eval "$(cargo llvm-cov show-env --sh)"; cargo llvm-cov clean --workspace`,
   then `cargo test --release`, `cargo build --release` and the suites with
   `SIMREADS=target/release/simreads`, then `cargo llvm-cov report --release`.
-* **Names.** The `type.convert` port handles ASCII white space. R's UTF-8
-  locale also treats Unicode white space as blank. Names made only of
-  non-ASCII white space were not tested.
-* **Gzip.** Rsubread's reader was emulated from its source and checked on 120
-  generated files and two real ones. Gzip streams from other compressors (for
-  example ones with stored or empty blocks in unusual places) were not
-  tested.
+* **Names.** Unicode white space (U+00A0, U+3000), Latin-1 and other
+  non-UTF-8 bytes, a byte-order mark, and numeric, logical and complex name
+  sets are now tested against R (§7), in the C.UTF-8 locale only (as every
+  Linux suite runs). Other locales were not tested for these cases.
+* **Gzip.** Rsubread's reader was emulated from its source. It was checked on:
+  - the 120-file empty-line corpus and two real files;
+  - stored, sync-flushed and full-flushed streams, empty members, and
+    FNAME/FCOMMENT/FHCRC/FEXTRA headers (§7);
+  - headers and trailers cut short, and about 500 fuzzed files with data after
+    a member.
+
+  Not tested: streams from compressors other than gzip, pigz, bgzip and zlib,
+  and files over 4 GiB except one hand-made case.
 * **Undefined behaviour.** Inputs where Rsubread's behaviour is undefined are
   refused (FIDELITY.md §7). They are not, and cannot be, compared.
 
@@ -421,6 +503,7 @@ cargo build --release
 mkdir -p out
 Rscript tests/validation/ref_rmath.R tests/data/rmath
 Rscript tests/validation/ref_frag.R tests/data/rmath
+Rscript tests/validation/ref_frag_fuzz.R tests/data/rmath
 cargo test --release
 python3 tests/validation/make_edge_fastas.py tests/data/edge
 tests/validation/diff_scan.sh out/scan tests/data/edge/*.fa* > out/scan-edge.log
@@ -431,6 +514,8 @@ tests/validation/run_real.sh out/real bench-data/gencode.v50.transcripts.fa.gz b
 tests/validation/run_extras.sh out/extras bench-data/Saccharomyces_cerevisiae.R64-1-1.cdna.all.fa.gz > out/extras.log
 tests/validation/run_qualf.sh out/qualf bench-data/Saccharomyces_cerevisiae.R64-1-1.cdna.all.fa.gz > out/qualf.log
 tests/validation/run_datasets.sh out/datasets bench-data/Saccharomyces_cerevisiae.R64-1-1.cdna.all.fa.gz bench-data/gencode.v50.transcripts.fa.gz > out/datasets.log
+tests/validation/run_compat.sh out/compat bench-data/gencode.v50.transcripts.fa.gz > out/compat.log
+python3 -I tests/validation/fuzz_sim.py out/fuzz 500 20261204 8 > out/fuzz.log
 python3 -I tests/validation/manifest.py out > golden-manifest.tsv
 ```
 

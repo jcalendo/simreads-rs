@@ -61,11 +61,109 @@ decompressed output is the same at every level.
 Memory is mostly the transcript sequences (1.58 GB for GENCODE) plus about 12
 bytes per fragment.
 
+## Linux x86_64, re-measured (2026-12-04, commit `d38dfd8`)
+
+Measured on the laptop from "Setup" above, on an otherwise idle machine,
+after the performance and compatibility work on branch `perf-and-compat`. The
+tables above that section are older (zlib compression, single-threaded read
+formatting) and are kept for the record.
+
+**Correctness.** Before these timings, every R suite passed at `d38dfd8`
+(VALIDATION.md §7). `golden.sh` against `76e2cfb`, the last commit on `main`,
+made 118 comparisons:
+- all 29 simulation cases were identical;
+- 57 of the 89 `scan` comparisons were identical.
+
+The 32 that differ are `scan` runs of the 16 new edge files, each plain and
+with `--simplify-transcript-names`. Their behaviour changed on purpose, and
+each matches R in the scan-edge suite. The `bench.sh` logs report the build as
+`d38dfd8-dirty`: the uncommitted changes were documentation only.
+
+### R vs simreads (`bench.sh`, 1M pairs, 75 bp)
+
+R runs once; each `simreads` setting is the median of 3 runs. Every `simreads`
+output was checked against R's decompressed output.
+
+| Setting | yeast | GENCODE |
+|---|---|---|
+| R `simReads` | 24.12 s, 203 MB | 55.24 s, 3.10 GB |
+| 6 threads, level 5 (default) | 1.09 s, 128 MB (22×) | 2.49 s, 1.67 GB (22×) |
+| 6 threads, level 6 | 1.53 s | 2.96 s |
+| 1 thread, level 6 | 3.44 s, 67 MB | 4.75 s |
+| 16 threads, level 6 | 1.35 s | 2.94 s |
+| 6 threads, level 1 | 0.91 s | 2.41 s |
+| 16 threads, level 1 | 0.89 s | 2.43 s |
+| uncompressed | 0.85 s | 2.16 s |
+
+Output sizes (R1 + R2, yeast): 115.3 MB at level 5, 113.1 MB at level 6,
+123.9 MB at level 1, 332.0 MB uncompressed.
+
+### This branch vs `main` (`perf_ab.sh`, 5 runs each, interleaved)
+
+`main` is `76e2cfb`, which already has the macOS-section performance work.
+Paired-end, 75 bp, seed 1, `--simplify-transcript-names` (the `scan` row is a
+plain `simreads scan --quiet`). Medians of 5 runs. Both binaries are whole
+branch heads, so the differences include the compatibility commits as well as
+the performance ones.
+
+| Case | `main` | `d38dfd8` | Change |
+|---|---|---|---|
+| yeast, 1M pairs, defaults | 1.11 s | 1.11 s | 0% |
+| GENCODE, 10M pairs, defaults | 13.28 s | 12.94 s | −3% |
+| GENCODE, 10M pairs, uncompressed | 9.71 s | 9.49 s | −2% |
+| GENCODE, 1M pairs, 1 thread, level 1 | 4.68 s | 2.62 s | −44% |
+| `scan`, GENCODE | 3.59 s | 1.35 s | −62% |
+
+Peak memory at `d38dfd8` (`perf.sh`):
+- yeast 1M: 131 MB;
+- GENCODE 10M: 1.81 GB;
+- GENCODE 10M uncompressed: 1.83 GB;
+- `scan` GENCODE: 343 MB.
+
+The branch's performance commits (CHANGELOG.md):
+- MD5s for `scan` and for the replicate warning are computed on worker threads;
+- FASTA lines are parsed without copies, with one name index;
+- an exact fast path for the long-double division;
+- the summary table is written without `format!`;
+- large buffers are left to the OS at exit.
+
+They mostly help where loading and hashing are not hidden behind compression
+on other threads: `scan`, which has no read loop, and single-threaded runs.
+Multi-threaded simulations are bound by the serial `myrand` loop or by
+compression, and change by 0–3%.
+
+### Where the time goes now (samply, GENCODE 10M pairs)
+
+`tests/validation/profile_report.py` summarizes a `samply` profile per thread
+and per function. The profiles are of `cargo build --profile profiling` at
+`d38dfd8`.
+
+* **Uncompressed:** 18.0 CPU-s in total (the unprofiled run takes 9.5 s wall,
+  `perf_ab.sh`). The main thread uses
+  10.2 CPU-s:
+  - 8.4 s in `produce_batches`, the serial replay of Rsubread's `myrand`
+    (inlined), plus 0.56 s in `long_random_val`;
+  - about 1 s loading the FASTA, which overlaps with the inflate thread
+    (1.0 CPU-s) and the 6 MD5 threads (3.2 CPU-s together).
+
+  Formatting the reads takes 6 × 0.4 CPU-s on the worker threads, and writing
+  them 0.7 CPU-s.
+* **Default level 5:** 77.7 CPU-s in total. libdeflate compression
+  (`deflate_compress_lazy` and `deflate_flush_block`) takes 61 CPU-s, spread
+  over the 6 workers (10.1 CPU-s each). The main thread's 12.2 CPU-s is the
+  serial `myrand` chain plus FASTA loading. With 6 workers, compression and the
+  chain take about the same wall time.
+
+The serial `myrand` chain is a single dependent sequence. For 10M pairs it is
+roughly 1.5×10⁹ draws, an estimate carried over from the macOS analysis, not
+counted here. With 8.4 s in `produce_batches`, that is about 5–6 ns per draw. It cannot be split across
+threads without changing the output (it has no jump-ahead), so it is the
+floor for uncompressed and low-level runs.
+
 ## macOS x86_64, after the 2026-12 performance work
 
 These numbers come from a second machine and reflect the code from commit
-`d085b30` on. The Linux tables above were measured earlier, with zlib
-compression and single-threaded read formatting, and have not been re-run.
+`d085b30` on. For current Linux numbers see the section above.
 
 * **Machine:** desktop, Intel Core i5-9600K (6 cores, 6 threads), 32 GB RAM,
   macOS 15.8.3. R 4.6.2 with Rsubread 2.28.0; rustc 1.100.1.
