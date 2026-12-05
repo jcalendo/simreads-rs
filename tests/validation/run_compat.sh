@@ -244,6 +244,13 @@ run num_names_nap   $(F num1) $small sd=0 err=0 "rerr=$nap" "serr=$nap"
 run num_names_na    $(F numna) $small sd=3 err=0 "rerr=NAs in foreign function call \(arg 4\)" "serr=NAs in foreign function call \(arg 4\)"
 run num_names_inf   $(F numinf) $small sd=3 err=0 "rerr=NA/NaN/Inf in foreign function call \(arg 4\)" "serr=NA/NaN/Inf in foreign function call \(arg 4\)"
 run num_names_crash $(F num1) $small sd=3 err=0 "rerr=$crash|$assert" "serr=would read these transcript names as Integer"
+# finite numeric names pass .C()'s 4th argument; the read positions (6th) then stop R
+t30=ACGTACGTACGTACGTACGTACGTACGTAC
+printf '>1\n%s\n>2\n%s%s\n' $t30 $t30 $t30 > "$I/num6.fa"; printf '1\t1\n2\t0\n' > "$I/num6.tsv"
+run num_names_arg6  $(F num6) seed=1 lib=10 rl=20 min=31 max=36 mean=33 sd=5 err=0 "rerr=NAs in foreign function call \(arg 6\)" "serr=NAs in foreign function call \(arg 6\)"
+# complex names: .C() says "complex NA/NaN/Inf"
+printf '>1i\n%s\n>Inf+0i\n%s\n' $t40 $t40 > "$I/numcx.fa"; printf '1i\t1\nInf+0i\t1\n' > "$I/numcx.tsv"
+run num_names_cplx  $(F numcx) $small sd=3 err=0 "rerr=: complex NA/NaN/Inf in foreign function call \(arg 4\)|^ *complex NA/NaN/Inf in foreign function call \(arg 4\)" "serr=^complex NA/NaN/Inf in foreign function call \(arg 4\)"
 # read.delim() drops a UTF-8 byte-order mark at the start of the first name; Rsubread then
 # cannot find that transcript and crashes
 run n_bom             $(F n_bom) seed=832 lib=100 "rerr=$assert" "serr=byte-order mark"

@@ -333,21 +333,32 @@ pub fn check_names_survive_read_delim(names: &[Vec<u8>]) -> Result<RType> {
 /// `.C("R_genSimReads_at_poses", ..., fasta.meta$TranscriptID, ...)` with names that
 /// `type.convert()` made logical, integer, double or complex: `.C()` checks its 4th
 /// argument (before the read positions, its 6th) and stops R on NA (or NaN/Inf for
-/// double and complex); otherwise the C code reads the numbers as strings, which is
-/// undefined behaviour (R crashes): refused.
-fn names_at_dot_c(names: &[Vec<u8>], ty: RType) -> Result<()> {
-    if ty == RType::Character {
+/// double and complex, with "complex " in front for complex). See [`names_at_dot_c`].
+fn names_arg4(names: &[Vec<u8>], ty: RType) -> Result<()> {
+    if ty == RType::Character
+        || !names.iter().any(|n| crate::rmath::typecvt::converted_not_finite(n, ty))
+    {
         return Ok(());
     }
-    if names.iter().any(|n| crate::rmath::typecvt::converted_not_finite(n, ty)) {
-        match ty {
-            RType::Logical | RType::Integer => bail!(
-                "NAs in foreign function call (arg 4) (R's read.delim() reads the transcript names as {ty:?}, with NA)"
-            ),
-            _ => bail!(
-                "NA/NaN/Inf in foreign function call (arg 4) (R's read.delim() reads the transcript names as {ty:?})"
-            ),
-        }
+    match ty {
+        RType::Logical | RType::Integer => bail!(
+            "NAs in foreign function call (arg 4) (R's read.delim() reads the transcript names as {ty:?}, with NA)"
+        ),
+        RType::Complex => bail!(
+            "complex NA/NaN/Inf in foreign function call (arg 4) (R's read.delim() reads the transcript names as Complex)"
+        ),
+        _ => bail!(
+            "NA/NaN/Inf in foreign function call (arg 4) (R's read.delim() reads the transcript names as {ty:?})"
+        ),
+    }
+}
+
+/// [`names_arg4`]; when `.C()` passes all its arguments, the C code reads numeric names
+/// as strings, which is undefined behaviour (R crashes): refused.
+fn names_at_dot_c(names: &[Vec<u8>], ty: RType) -> Result<()> {
+    names_arg4(names, ty)?;
+    if ty == RType::Character {
+        return Ok(());
     }
     bail!(
         "R's read.delim() would read these transcript names as {ty:?}, not as text (type.convert), \
@@ -742,7 +753,7 @@ fn prepare_with_fasta(
     // .C() checks its arguments in order: the names (4th) before the read positions (6th)
     let frags = sim_fragments(&mut rng, &lengths, &expr, &fp).map_err(|e| {
         if e.to_string().starts_with("NAs in foreign function call (arg 6)") {
-            names_at_dot_c(&tx.names, name_type).err().unwrap_or(e)
+            names_arg4(&tx.names, name_type).err().unwrap_or(e)
         } else {
             e
         }

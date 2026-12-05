@@ -74,9 +74,11 @@ reproduced in R 4.6.2 / Rsubread 2.28.0 first (docs/FIDELITY.md §5a, §7):
   as `fopen()` does (a deleted directory fails too).
 - Transcript names that `type.convert()` makes numeric or logical are refused only
   where R reaches `.C()`; R's earlier errors come first, and `.C()`'s "NAs in foreign
-  function call (arg 4)" / "NA/NaN/Inf ..." are emulated. Bytes after the last gzip
-  member that inflate to nothing are read as Rsubread does; a hanging gzip header in
-  the preloaded part is refused at the open.
+  function call (arg 4)" / "NA/NaN/Inf ..." / "complex NA/NaN/Inf ..." are emulated,
+  and finite numeric names get R's later "(arg 6)" error where R gives it. Bytes after a
+  gzip member that inflate to nothing are read as Rsubread does, including an empty
+  deflate stream that Rsubread treats as a member (a member after it is read too); a
+  hanging gzip header in the preloaded part is refused at the open.
 - The quality reference is read after the fragments are simulated, as Rsubread's C code
   does, so a bad quality file is reported only when R would get that far; a quality
   string without `\n` is refused only after the whole file loads (R reports a later

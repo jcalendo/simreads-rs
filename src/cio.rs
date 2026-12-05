@@ -393,6 +393,14 @@ impl SeekGz {
     }
 }
 
+/// What raw-inflating the data after a member gives (see [`Inflater::inflate_garbage`]).
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Garbage {
+    Nothing,
+    StreamEnd,
+    Data,
+}
+
 impl Inflater {
     fn open(src: Box<dyn Read + Send>) -> Result<Self> {
         let mut g = Inflater {
@@ -454,9 +462,12 @@ impl Inflater {
         Ok(self.next_zipped_char()?.map_or(-1, i32::from))
     }
 
-    /// Reads the rest of the input and tells whether raw-inflating it gives no output and
-    /// no error before the input ends.
-    fn rest_inflates_to_nothing(&mut self) -> Result<bool> {
+    /// Rsubread raw-inflates the data after a member that is not a gzip header (after
+    /// `inflateReset()`). Reads the rest of the input and tells what that gives: nothing up
+    /// to the end of the input, nothing up to the end of a deflate stream (the input is then
+    /// put back just after it: Rsubread reads a trailer and a header there, as after a
+    /// member), or something else (output or an error).
+    fn inflate_garbage(&mut self) -> Result<Garbage> {
         let mut rest = Vec::new();
         loop {
             self.try_read_some()?;
@@ -468,12 +479,12 @@ impl Inflater {
             self.in_len = 0;
         }
         if rest.is_empty() {
-            return Ok(true);
+            return Ok(Garbage::Nothing);
         }
         let mut strm = z::z_stream::default();
         let ver = z::zlibVersion();
         // Safety: a fresh stream, input and output buffers that outlive the calls.
-        unsafe {
+        let (result, used) = unsafe {
             if z::inflateInit2_(&mut strm, -15, ver, std::mem::size_of::<z::z_stream>() as i32) != z::Z_OK {
                 bail!("inflateInit2 failed");
             }
@@ -482,21 +493,33 @@ impl Inflater {
             strm.avail_in = rest.len() as u32;
             strm.next_out = out.as_mut_ptr();
             strm.avail_out = out.len() as u32;
-            // block by block while input remains; an empty stream that ends exactly at the
-            // end of the input is fine too (its trailer and the next header read as -1)
-            let mut nothing;
-            loop {
+            // block by block while input remains
+            let result = loop {
                 let before = strm.avail_in;
                 let ret = z::inflate(&mut strm, z::Z_BLOCK);
-                let ok = ret == z::Z_OK || ret == z::Z_BUF_ERROR || (ret == z::Z_STREAM_END && strm.avail_in == 0);
-                nothing = ok && strm.avail_out as usize == out.len();
-                if !nothing || ret == z::Z_STREAM_END || strm.avail_in == 0 || strm.avail_in == before {
-                    break;
+                if strm.avail_out as usize != out.len() {
+                    break Garbage::Data;
                 }
-            }
+                if ret == z::Z_STREAM_END {
+                    break Garbage::StreamEnd;
+                }
+                if ret != z::Z_OK && ret != z::Z_BUF_ERROR {
+                    break Garbage::Data;
+                }
+                if strm.avail_in == 0 || strm.avail_in == before {
+                    break Garbage::Nothing;
+                }
+            };
+            let used = rest.len() - strm.avail_in as usize;
             z::inflateEnd(&mut strm);
-            Ok(nothing)
+            (result, used)
+        };
+        if result == Garbage::StreamEnd {
+            rest.drain(..used);
+            self.src = Box::new(std::io::Cursor::new(rest));
+            self.feof = false;
         }
+        Ok(result)
     }
 
     /// `seekgz_skip_gzfile_header(fp, tail_size)`, which reads missing bytes as -1 and
@@ -505,23 +528,28 @@ impl Inflater {
     /// Rsubread goes wrong: other data after a member (it inflates it as deflate data and
     /// loses data or reads freed memory), and a header cut short before its FLG byte or
     /// inside FNAME/FCOMMENT (FLG -1 or a name without its NUL: the loop never ends).
-    fn skip_gzfile_header(&mut self, tail_size: usize) -> Result<bool> {
-        for _ in 0..tail_size {
-            self.zipped_char()?; // CRC32, ISIZE: never checked
-        }
-        let id1 = self.zipped_char()?;
-        let id2 = self.zipped_char()?;
-        if id1 != 31 || id2 != 139 {
-            // Rsubread ignores the mismatch: after inflateReset() it inflates whatever
-            // follows as raw deflate data. Emulated where that yields nothing up to the end
-            // of the input (no data, or the start of a block that never completes).
-            if self.rest_inflates_to_nothing()? {
-                return Ok(false);
+    fn skip_gzfile_header(&mut self, mut tail_size: usize) -> Result<bool> {
+        loop {
+            for _ in 0..tail_size {
+                self.zipped_char()?; // CRC32, ISIZE: never checked
             }
-            bail!(
-                "data after the end of a gzip member is not a gzip header \
-                 (not supported: Rsubread silently loses data or reads freed memory for such files)"
-            );
+            let id1 = self.zipped_char()?;
+            let id2 = self.zipped_char()?;
+            if id1 == 31 && id2 == 139 {
+                break;
+            }
+            // Rsubread ignores the mismatch: after inflateReset() it inflates whatever
+            // follows as raw deflate data. Emulated where that yields nothing: up to the
+            // end of the input (no data, or the start of a block that never completes), or
+            // up to the end of a deflate stream, after which it carries on as after a member.
+            match self.inflate_garbage()? {
+                Garbage::Nothing => return Ok(false),
+                Garbage::StreamEnd => tail_size = 8,
+                Garbage::Data => bail!(
+                    "data after the end of a gzip member is not a gzip header \
+                     (not supported: Rsubread silently loses data or reads freed memory for such files)"
+                ),
+            }
         }
 
         self.zipped_char()?; // CM
