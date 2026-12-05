@@ -29,8 +29,8 @@ for fa in "$@"; do
     else
       # Both failed: simreads must print every message line of Rsubread's ("Error...",
       # "ERR ...", "Warning: ..."), in the same order, each verbatim (simreads may add to a line).
-      rlines="$(grep -E '^(Error|ERR |Warning: )' "$out/$tag.ref.log")"
-      slines="$(grep -E '^(Error|ERR |Warning: )' "$out/$tag.rs.log")"
+      rlines="$(LC_ALL=C grep -aE '^(Error|ERR |Warning: )' "$out/$tag.ref.log")"
+      slines="$(LC_ALL=C grep -aE '^(Error|ERR |Warning: )' "$out/$tag.rs.log")"
       rline="$(printf '%s\n' "$rlines" | head -1)"
       same=1
       [ -n "$rlines" ] && [ "$(printf '%s\n' "$rlines" | wc -l)" = "$(printf '%s\n' "$slines" | wc -l)" ] || same=0

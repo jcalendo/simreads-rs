@@ -97,18 +97,7 @@ pub fn r_path_expand(path: &[u8]) -> Vec<u8> {
     }
 }
 
-/// An error whose message may hold bytes that are not UTF-8 (R prints a file name's bytes
-/// as they are): `main` writes it to standard error unchanged.
-#[derive(Debug)]
-pub struct RawMessage(pub Vec<u8>);
-
-impl std::fmt::Display for RawMessage {
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        f.write_str(&String::from_utf8_lossy(&self.0))
-    }
-}
-
-impl std::error::Error for RawMessage {}
+pub use crate::cio::RawMessage;
 
 /// Rsubread's `.check_and_NormPath(path, mustWork)` (R/featureCounts.R): R's
 /// `normalizePath()` (`path.expand()`, then `realpath()`), then checks on the result. With
@@ -131,6 +120,20 @@ pub fn check_and_norm_path(path: &Path, must_work: bool, opt: &str) -> Result<Pa
         Err(_) => expanded,
     };
     let b = rv.as_os_str().as_bytes();
+    // In the UTF-8 locale, grepl() on a string that is not valid there only warns (no match),
+    // and nchar() then stops R. Validity and the character count are glibc's (mbstowcs:
+    // 5- and 6-byte forms and code points above U+10FFFF are characters).
+    let mut nchar = 0usize;
+    let mut k = 0;
+    while k < b.len() {
+        match crate::rmath::mbcs::mbrtowc(&b[k..]) {
+            Some((_, n)) => {
+                nchar += 1;
+                k += n;
+            }
+            None => bail!("invalid multibyte string, element 1 (R's nchar() of the normalized {opt} path)"),
+        }
+    }
     if b.contains(&0x17) {
         bail!(
             "Error: the file path to '{opt}' contains the internal splitor of featureCounts (\\027). The \\027 character is unallowd in the file names or in the paths."
@@ -146,11 +149,6 @@ pub fn check_and_norm_path(path: &Path, must_work: bool, opt: &str) -> Result<Pa
             "Error: the file path to '{opt}' contains the internal splitor of featureCounts (\\026). The \\026 character is unallowd in the file names or in the paths."
         );
     }
-    // nchar() counts characters in the UTF-8 locale, and stops R on bytes that are not UTF-8
-    let Ok(text) = std::str::from_utf8(b) else {
-        bail!("invalid multibyte string, element 1 (R's nchar() of the normalized {opt} path)");
-    };
-    let nchar = text.chars().count();
     if nchar >= 990 {
         bail!(
             "Error: the file name and path of {opt} is longer than 990 bytes. Beaware that all the file names are normalized to include the full path to the original file. The value is '{}'",

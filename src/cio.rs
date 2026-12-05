@@ -188,6 +188,27 @@ pub struct SeekGz {
     preloaded: std::collections::VecDeque<Result<Segment>>,
 }
 
+/// An error whose message may hold bytes that are not UTF-8 (Rsubread and R print names
+/// and file names as they are): `main` writes it to standard error unchanged.
+#[derive(Debug)]
+pub struct RawMessage(pub Vec<u8>);
+
+impl std::fmt::Display for RawMessage {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(&String::from_utf8_lossy(&self.0))
+    }
+}
+
+impl std::error::Error for RawMessage {}
+
+/// `head` + `name` (raw bytes) + `tail`, as a [`RawMessage`].
+pub fn raw_message(head: &str, name: &[u8], tail: &str) -> anyhow::Error {
+    let mut m = head.as_bytes().to_vec();
+    m.extend_from_slice(name);
+    m.extend_from_slice(tail.as_bytes());
+    RawMessage(m).into()
+}
+
 /// `inflate()` failed in `seekgz_load_1_block()`. Rsubread prints two "ERR  INFLATINHG"
 /// lines (with these numbers) and stops loading.
 #[derive(Debug)]

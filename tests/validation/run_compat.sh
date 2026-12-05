@@ -213,6 +213,24 @@ r=$(Rscript -e "suppressPackageStartupMessages(library(Rsubread)); try(scanFasta
 s=$("$bin" scan "$lw" 2>&1 >/dev/null | grep -E '^(Error:|Warning: )' | sed 's/ (Rsubread requires.*//')
 if [ -n "$r" ] && [ "$r" = "$s" ]; then echo "PASS  scan_lw_warning  (same two lines)"; pass=$((pass+1))
 else echo "FAIL  scan_lw_warning  (R '$r' simreads '$s')"; fail=$((fail+1)); fi
+# paths that are not UTF-8: R's grepl() checks see nothing and nchar() stops R; glibc's
+# decoder takes 5- and 6-byte forms and code points above U+10FFFF
+cp "$I/frag.fa" "$I/"$'x\xe9\ty.fa'
+run path_nonutf8_tab  fasta="$I/"$'x\xe9\ty.fa' expr=$I/frag.tsv seed=833 lib=100 "rerr=invalid multibyte string, element 1" "serr=invalid multibyte string, element 1"
+for p in $'f\xf8\x88\x80\x80\x80' $'f\xf4\x90\x80\x80'; do
+  cp "$I/frag.fa" "$I/$p.fa"
+  run "path_glibc_$(printf %s "$p" | od -An -tx1 | tr -d ' \n')" fasta="$I/$p.fa" expr=$I/frag.tsv seed=834 lib=1000
+done
+# scanFasta() writes its summary to the working directory: a read-only one stops R
+mkdir -p "$O/ro"; chmod 555 "$O/ro"
+r=$(cd "$O/ro" && Rscript -e "suppressPackageStartupMessages(library(Rsubread)); set.seed(1)
+  simReads('$I/frag.fa', read.delim('$I/frag.tsv', header = FALSE)[[2]], '$O/ro_r', library.size = 100)" 2>&1 | grep -c "cannot open the putput file")
+s=$(cd "$O/ro" && "$bin" sim --transcript-file "$I/frag.fa" --expression-levels "$I/frag.tsv" --output-prefix "$O/ro_s" \
+  --seed 1 --library-size 100 2>&1 >/dev/null | grep -c "cannot open the putput file")
+chmod 755 "$O/ro"
+if [ "$r" = 1 ] && [ "$s" = 1 ] && [ ! -e "$O/ro_r_R1.fastq.gz" ] && [ ! -e "$O/ro_s_R1.fastq.gz" ]; then
+  echo "PASS  cwd_readonly  (both: cannot open the putput file, no reads)"; pass=$((pass+1))
+else echo "FAIL  cwd_readonly  (R $r, simreads $s)"; fail=$((fail+1)); fi
 # read.delim() drops a UTF-8 byte-order mark at the start of the first name; Rsubread then
 # cannot find that transcript and crashes
 run n_bom             $(F n_bom) seed=832 lib=100 "rerr=$assert" "serr=byte-order mark"

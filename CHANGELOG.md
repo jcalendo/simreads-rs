@@ -63,6 +63,11 @@ reproduced in R 4.6.2 / Rsubread 2.28.0 first (docs/FIDELITY.md §5a, §7):
   file as input".
 - Output: R2 is created even when R1 cannot be, with Rsubread's "Error: cannot create
   the output file."; a write error is reported as "cannot write the output file".
+- Transcript names in Rsubread's FASTA messages are printed byte for byte; path
+  validity follows glibc's UTF-8 decoder, and `nchar()`'s error comes before the
+  tab/splitor checks for an invalid path.
+- A working directory that is not writable stops `sim` and `scan` with Rsubread's
+  "cannot open the putput file", as `scanFasta()`'s summary file does in R.
 - The quality reference is read after the fragments are simulated, as Rsubread's C code
   does, so a bad quality file is reported only when R would get that far; a quality
   string without `\n` is refused only after the whole file loads (R reports a later

@@ -41,13 +41,31 @@ fn line_width_error() -> anyhow::Error {
     LineWidthError { duplicates: 0 }.into()
 }
 
+/// `scanFasta()` has Rsubread's C code write its summary to
+/// `./.Rsubread_sumfile_pid<PID>.faSummary`, right after it opens the FASTA, and reads it
+/// back: in a working directory that is not writable the C code prints "cannot open the
+/// putput file" and `read.delim()` then stops R.
+fn summary_file_writable() -> Result<()> {
+    // Safety: a NUL-terminated path literal.
+    if unsafe { libc::access(c".".as_ptr(), libc::W_OK | libc::X_OK) } != 0 {
+        bail!(
+            "Error: cannot open the putput file (scanFasta() writes its summary table to the working directory, \
+             which is not writable; R then stops in read.delim())"
+        );
+    }
+    Ok(())
+}
+
 /// After the line-width error, upstream closes the open transcript: one without sequence
 /// prints a second error.
 fn no_sequence_after_line_width(name: &[u8]) -> anyhow::Error {
-    anyhow::anyhow!(
-        "{}\nError: a transcript has no sequence: '{}'",
-        LineWidthError { duplicates: 0 },
-        String::from_utf8_lossy(name)
+    crate::cio::raw_message(
+        &format!(
+            "{}\nError: a transcript has no sequence: '",
+            LineWidthError { duplicates: 0 }
+        ),
+        name,
+        "'",
     )
 }
 
@@ -103,6 +121,7 @@ pub fn scan_fasta(path: &Path, simplify: bool) -> Result<Vec<SummaryRow>> {
             crate::cio::inflate_lines(&e)
         )
     })?;
+    summary_file_writable()?;
     let workers = std::thread::available_parallelism().map_or(2, |n| n.get()).clamp(2, 9) - 1;
     let (job_tx, job_rx) = std::sync::mpsc::sync_channel::<HashBatch>(workers * 2);
     let job_rx = std::sync::Mutex::new(job_rx);
@@ -210,10 +229,11 @@ fn scan_lines(
         seq: &mut impl FnMut(&mut Vec<SummaryRow>, Option<&[u8]>),
     ) -> Result<()> {
         if seq_len < 1 {
-            bail!(
-                "Error: a transcript has no sequence: '{}'",
-                String::from_utf8_lossy(&name)
-            );
+            return Err(crate::cio::raw_message(
+                "Error: a transcript has no sequence: '",
+                &name,
+                "'",
+            ));
         }
         rows.push(SummaryRow {
             name,
@@ -249,10 +269,11 @@ fn scan_lines(
                 }
                 let name = header_name(line, simplify).to_vec();
                 if names.contains_key(&name) {
-                    bail!(
-                        "Error: duplicate sequence name was found : '{}'.",
-                        String::from_utf8_lossy(&name)
-                    );
+                    return Err(crate::cio::raw_message(
+                        "Error: duplicate sequence name was found : '",
+                        &name,
+                        "'.",
+                    ));
                 }
                 names.insert(name.clone(), ());
                 seq_name = Some(name);
@@ -367,6 +388,7 @@ pub fn load_fasta(path: &Path, simplify: bool) -> Result<Transcripts> {
             crate::cio::inflate_lines(&e)
         )
     })?;
+    summary_file_writable()?;
     let mut t = Transcripts {
         names: vec![],
         index: FxHashMap::default(),
@@ -391,10 +413,11 @@ pub fn load_fasta(path: &Path, simplify: bool) -> Result<Transcripts> {
         let i = t.names.len() - 1;
         t.lengths[i] = t.seq.len() - t.offsets[i];
         if t.lengths[i] < 1 {
-            bail!(
-                "Error: a transcript has no sequence: '{}'",
-                String::from_utf8_lossy(&t.names[i])
-            );
+            return Err(crate::cio::raw_message(
+                "Error: a transcript has no sequence: '",
+                &t.names[i],
+                "'",
+            ));
         }
         Ok(())
     };
@@ -423,10 +446,7 @@ pub fn load_fasta(path: &Path, simplify: bool) -> Result<Transcripts> {
                 );
             }
             if t.index.contains_key(&name) {
-                bail!(
-                    "Error: duplicate sequence name was found : '{}'.",
-                    String::from_utf8_lossy(&name)
-                );
+                return Err(crate::cio::raw_message("Error: duplicate sequence name was found : '", &name, "'."));
             }
             t.index.insert(name.clone(), t.names.len());
             t.names.push(name);

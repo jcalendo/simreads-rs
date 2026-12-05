@@ -4,7 +4,7 @@
 #   qref (path or ""), pe(0/1), min, max, mean, sd, simplify(0/1), ss(0/1/2)
 suppressPackageStartupMessages(library(Rsubread))
 kv <- commandArgs(trailingOnly = TRUE)
-a <- setNames(sub("^[^=]*=", "", kv), sub("=.*$", "", kv))
+a <- setNames(sub("^[^=]*=", "", kv, useBytes = TRUE), sub("=.*$", "", kv, useBytes = TRUE))
 num <- function(k) as.numeric(a[[k]])
 flag <- function(k) a[[k]] == "1"
 simplify <- flag("simplify")

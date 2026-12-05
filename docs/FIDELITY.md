@@ -63,7 +63,13 @@ consumed in this order:
   without the `\n`; a `\r` is kept and counts towards the length.
 * The MD5 (uppercase hex) is computed over the uppercased sequence bytes.
 * Errors: a duplicate name, a transcript with an empty sequence, data before
-  the first header.
+  the first header. Names in these messages are printed byte for byte, as
+  Rsubread's `printf()` does.
+* `scanFasta()` (also inside `simReads()`) has the C code write its table to
+  `./.Rsubread_sumfile_pid<PID>.faSummary` right after it opens the FASTA, and
+  reads it back. In a working directory that is not writable, Rsubread prints
+  "Error: cannot open the putput file" and R stops; `simreads sim` and
+  `simreads scan` stop with that message at the same point.
 * The line-width error only ends Rsubread's loop: the open transcript is then
   closed, so one without sequence yet prints a second error ("a transcript has no
   sequence"); otherwise the table is built and, unless quiet, the duplicate
@@ -195,8 +201,11 @@ not through zlib's `gzgets`. `simreads` reproduces it step by step:
   `scanFasta()`, `quality.reference` after the `strandSpecific` check);
   `output.prefix` is normalized without `mustWork`. Paths with a tab, `\026` or
   `\027`, or 990 characters or more after normalization, stop R with Rsubread's
-  messages, and a normalized path that is not UTF-8 stops `nchar()` with
-  "invalid multibyte string, element 1"; `simreads` checks the same. The C code
+  messages, and a normalized path that is not valid in the UTF-8 locale stops
+  `nchar()` with "invalid multibyte string, element 1" before any of those checks
+  can match (`grepl()` only warns on it). Validity and the character count are
+  glibc's, which takes 5- and 6-byte forms and code points above U+10FFFF;
+  `simreads` checks the same. The C code
   gets the normalized path, so its "cannot open reference quality file" message
   shows the absolute path, and an output prefix that does not exist yet is used
   expanded. `path.expand()` is R's: `~` and `~/...` use `$HOME` as a string (an
