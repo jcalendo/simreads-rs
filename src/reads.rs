@@ -93,10 +93,9 @@ pub fn load_quality_strings(src: QualitySource, read_length: usize) -> Result<Ve
         QualitySource::File(p) if p.is_dir() => return Ok(Vec::new()),
         QualitySource::File(p) => {
             let rd = AutozipReader::open(&p).map_err(|e| {
-                anyhow::anyhow!(
-                    "{}Error: cannot open reference quality file '{}'",
-                    crate::cio::inflate_lines(&e),
-                    p.display()
+                crate::cio::open_error(
+                    e,
+                    format!("Error: cannot open reference quality file '{}'", p.display()),
                 )
             })?;
             if rd.is_gzip() {

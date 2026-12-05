@@ -234,6 +234,27 @@ impl std::fmt::Display for InflateError {
 
 impl std::error::Error for InflateError {}
 
+/// A gzip header cut short where Rsubread's header loop never ends (refused).
+#[derive(Debug)]
+pub struct GzHangs;
+
+impl std::fmt::Display for GzHangs {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("truncated gzip header (not supported: Rsubread never finishes reading it)")
+    }
+}
+
+impl std::error::Error for GzHangs {}
+
+/// The error to report when `AutozipReader::open()` fails: a refusal ([`GzHangs`]) as it
+/// is, otherwise Rsubread's `message`, after its "ERR  INFLATINHG" lines for a data error.
+pub fn open_error(e: anyhow::Error, message: String) -> anyhow::Error {
+    if e.downcast_ref::<GzHangs>().is_some() {
+        return GzHangs.into();
+    }
+    anyhow::anyhow!("{}{message}", inflate_lines(&e))
+}
+
 /// The "ERR  INFLATINHG" lines Rsubread prints before its message when `autozip_open()`
 /// failed on a data error (with their line ends), or "".
 pub fn inflate_lines(e: &anyhow::Error) -> String {
@@ -427,51 +448,65 @@ impl Inflater {
         }
     }
 
-    fn need_char(&mut self) -> Result<u8> {
-        self.next_zipped_char()?
-            .ok_or_else(|| anyhow::anyhow!("truncated gzip header (not supported: Rsubread's behaviour is undefined)"))
+    /// `seekgz_get_next_zipped_char`: the next byte, or -1 when the input is used up.
+    fn zipped_char(&mut self) -> Result<i32> {
+        Ok(self.next_zipped_char()?.map_or(-1, i32::from))
     }
 
-    /// `seekgz_skip_gzfile_header(fp, tail_size)`. Returns false at a clean end of input.
-    /// Anything other than end of input or a gzip header after a member is refused:
-    /// Rsubread would hit an inflate error and drop data, or read freed memory.
+    /// `seekgz_skip_gzfile_header(fp, tail_size)`, which reads missing bytes as -1 and
+    /// carries on. Returns false where no member follows: the input is used up (a trailer
+    /// cut short, or one or two stray bytes, are read past without harm). Refused, where
+    /// Rsubread goes wrong: other data after a member (it inflates it as deflate data and
+    /// loses data or reads freed memory), and a header cut short before its FLG byte or
+    /// inside FNAME/FCOMMENT (FLG -1 or a name without its NUL: the loop never ends).
     fn skip_gzfile_header(&mut self, tail_size: usize) -> Result<bool> {
         for _ in 0..tail_size {
-            if self.next_zipped_char()?.is_none() {
-                bail!("truncated gzip member trailer (not supported: Rsubread's behaviour is undefined)");
-            }
+            self.zipped_char()?; // CRC32, ISIZE: never checked
         }
-        let id1 = match self.next_zipped_char()? {
-            None => return Ok(false),
-            Some(c) => c,
-        };
-        let id2 = self.next_zipped_char()?;
-        if id1 != 31 || id2 != Some(139) {
+        let id1 = self.zipped_char()?;
+        let id2 = self.zipped_char()?;
+        if id1 != 31 || id2 != 139 {
+            self.try_read_some()?;
+            if self.in_len == 0 {
+                return Ok(false);
+            }
             bail!(
                 "data after the end of a gzip member is not a gzip header \
                  (not supported: Rsubread silently loses data or reads freed memory for such files)"
             );
         }
-        self.need_char()?; // CM
-        let flg = self.need_char()?;
+
+        self.zipped_char()?; // CM
+        let flg = self.zipped_char()?;
+        if flg < 0 {
+            return Err(GzHangs.into());
+        }
         for _ in 0..6 {
-            self.need_char()?; // MTIME, XFL, OS
+            self.zipped_char()?; // MTIME, XFL, OS
         }
         if flg & (1 << 2) != 0 {
-            let mut xlen = self.need_char()? as u16;
-            xlen = xlen.wrapping_add(self.need_char()? as u16 * 256);
+            // unsigned short XLEN = c1 + c2 * 256, with -1 for a missing byte
+            let a = self.zipped_char()?;
+            let b = self.zipped_char()?;
+            let xlen = (a + b * 256) as u16;
             for _ in 0..xlen {
-                self.need_char()?;
+                self.zipped_char()?;
             }
         }
         for bit in 3..=4 {
             if flg & (1 << bit) != 0 {
-                while self.need_char()? != 0 {}
+                loop {
+                    match self.zipped_char()? {
+                        0 => break,
+                        -1 => return Err(GzHangs.into()),
+                        _ => {}
+                    }
+                }
             }
         }
         if flg & (1 << 1) != 0 {
-            self.need_char()?;
-            self.need_char()?;
+            self.zipped_char()?;
+            self.zipped_char()?;
         }
         Ok(true)
     }

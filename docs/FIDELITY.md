@@ -114,9 +114,14 @@ not through zlib's `gzgets`. `simreads` reproduces it step by step:
   segments at open and prints the same lines (the numbers come from the same
   buffer arithmetic). A data error later in the file is refused with the same two
   lines and its own message.
-* Data after a gzip member that is not another gzip member (trailing garbage),
-  and a truncated header or trailer, are refused. Rsubread then either drops
-  the last segment silently or reads freed memory.
+* Rsubread reads a missing header or trailer byte as -1 and carries on, and
+  never checks CRC32 or ISIZE: a trailer cut short, a header cut short after its
+  FLG byte (an empty input if it is the first member), and one or two stray bytes
+  after the last member are read as Rsubread reads them. Refused: other data after
+  a member that is not a gzip member (trailing garbage: Rsubread inflates it as
+  deflate data and drops the last segment silently or reads freed memory), and a
+  header cut short before FLG or inside FNAME/FCOMMENT (Rsubread never finishes
+  reading it).
 
 ## 4. Quality reference file
 

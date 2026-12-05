@@ -68,6 +68,10 @@ reproduced in R 4.6.2 / Rsubread 2.28.0 first (docs/FIDELITY.md §5a, §7):
   tab/splitor checks for an invalid path.
 - A working directory that is not writable stops `sim` and `scan` with Rsubread's
   "cannot open the putput file", as `scanFasta()`'s summary file does in R.
+- gzip members with a trailer or header cut short are read as Rsubread reads them
+  (missing bytes are -1; CRC32/ISIZE unchecked); only the cases where Rsubread hangs
+  or reads garbage are refused. The working-directory check creates the summary file
+  as `fopen()` does (a deleted directory fails too).
 - The quality reference is read after the fragments are simulated, as Rsubread's C code
   does, so a bad quality file is reported only when R would get that far; a quality
   string without `\n` is refused only after the whole file loads (R reports a later

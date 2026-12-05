@@ -87,4 +87,14 @@ w("gz_corrupt_start.fa.gz", b"\x1f\x8b\x08\x00\x00\x00\x00\x00\x00\x03garbagegar
 # names that are not UTF-8 in Rsubread's messages (printed byte for byte)
 w("dup_name_raw.fa", b">z\xff\nAC\n>z\xff\nAC\n")
 w("lw_noseq_raw.fa", b">x\nACGT\n>z\xff\xfeq\n" + b"A" * 1200 + b"\n")
+# gzip headers and trailers cut short: Rsubread reads missing bytes as -1 and carries on
+# (CRC32/ISIZE are never checked); stray bytes after the last member are read past
+gz_plain = "".join(">g%d\n%s" % (i, wrap(seq(rng.randint(30, 900)))) for i in range(40)).encode()
+gz_member = gzip.compress(gz_plain, mtime=0)
+w("gz_trailer_cut4.fa.gz", gz_member[:-4])
+w("gz_trailer_cut8.fa.gz", gz_member[:-8])
+w("gz_hdr_only7.fa.gz", b"\x1f\x8b\x08\x00\x00\x00\x00")
+w("gz_hdr_fextra_cut.fa.gz", b"\x1f\x8b\x08\x04\x00\x00\x00\x00\x00\x03\x05")
+w("gz_later_hdr_cut.fa.gz", gz_member + b"\x1f\x8b\x08\x00\x00")
+w("gz_later_stray2.fa.gz", gz_member + b"\x00\x01")
 print("ok")

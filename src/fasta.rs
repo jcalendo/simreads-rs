@@ -43,11 +43,20 @@ fn line_width_error() -> anyhow::Error {
 
 /// `scanFasta()` has Rsubread's C code write its summary to
 /// `./.Rsubread_sumfile_pid<PID>.faSummary`, right after it opens the FASTA, and reads it
-/// back: in a working directory that is not writable the C code prints "cannot open the
-/// putput file" and `read.delim()` then stops R.
+/// back: where it cannot be created (a working directory that is not writable, or was
+/// deleted) the C code prints "cannot open the putput file" and `read.delim()` stops R.
 fn summary_file_writable() -> Result<()> {
-    // Safety: a NUL-terminated path literal.
-    if unsafe { libc::access(c".".as_ptr(), libc::W_OK | libc::X_OK) } != 0 {
+    // fopen(name, "w") as the C code does (then removed, as scanFasta() does), so that
+    // every reason it fails (permissions, a deleted directory, ...) is the same
+    let name = format!(".Rsubread_sumfile_pid{}.faSummary", std::process::id());
+    let created = std::fs::OpenOptions::new()
+        .write(true)
+        .create(true)
+        .truncate(true)
+        .open(&name);
+    if created.is_ok() {
+        let _ = std::fs::remove_file(&name);
+    } else {
         bail!(
             "Error: cannot open the putput file (scanFasta() writes its summary table to the working directory, \
              which is not writable; R then stops in read.delim())"
@@ -115,12 +124,8 @@ const HASH_BATCH_BYTES: usize = 8 << 20;
 /// The parse runs on this thread exactly as upstream's loop does (so errors come in the
 /// same order); the MD5s of finished transcripts are computed on worker threads.
 pub fn scan_fasta(path: &Path, simplify: bool) -> Result<Vec<SummaryRow>> {
-    let mut rd = AutozipReader::open(path).map_err(|e| {
-        anyhow::anyhow!(
-            "{}Error: cannot open the fasta file as input",
-            crate::cio::inflate_lines(&e)
-        )
-    })?;
+    let mut rd = AutozipReader::open(path)
+        .map_err(|e| crate::cio::open_error(e, "Error: cannot open the fasta file as input".into()))?;
     summary_file_writable()?;
     let workers = std::thread::available_parallelism().map_or(2, |n| n.get()).clamp(2, 9) - 1;
     let (job_tx, job_rx) = std::sync::mpsc::sync_channel::<HashBatch>(workers * 2);
@@ -382,12 +387,8 @@ impl Transcripts {
 /// The per-transcript MD5s (used only for the duplicate-sequence warning) are not
 /// computed here: see [`md5_all`], which the caller runs in the background.
 pub fn load_fasta(path: &Path, simplify: bool) -> Result<Transcripts> {
-    let mut rd = AutozipReader::open(path).map_err(|e| {
-        anyhow::anyhow!(
-            "{}Error: cannot open the fasta file as input",
-            crate::cio::inflate_lines(&e)
-        )
-    })?;
+    let mut rd = AutozipReader::open(path)
+        .map_err(|e| crate::cio::open_error(e, "Error: cannot open the fasta file as input".into()))?;
     summary_file_writable()?;
     let mut t = Transcripts {
         names: vec![],
