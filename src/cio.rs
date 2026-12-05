@@ -463,63 +463,52 @@ impl Inflater {
     }
 
     /// Rsubread raw-inflates the data after a member that is not a gzip header (after
-    /// `inflateReset()`). Reads the rest of the input and tells what that gives: nothing up
-    /// to the end of the input, nothing up to the end of a deflate stream (the input is then
-    /// put back just after it: Rsubread reads a trailer and a header there, as after a
-    /// member), or something else (output or an error).
+    /// `inflateReset()`). Inflates what follows and tells what that gives: nothing up to the
+    /// end of the input, nothing up to the end of a deflate stream (the input is then just
+    /// after it: Rsubread reads a trailer and a header there, as after a member), or
+    /// something else (output or an error).
     fn inflate_garbage(&mut self) -> Result<Garbage> {
-        let mut rest = Vec::new();
-        loop {
-            self.try_read_some()?;
-            if self.in_len == 0 {
-                break;
-            }
-            rest.extend_from_slice(&self.inbuf[self.in_pos..self.in_pos + self.in_len]);
-            self.in_pos += self.in_len;
-            self.in_len = 0;
-        }
-        if rest.is_empty() {
-            return Ok(Garbage::Nothing);
-        }
         let mut strm = z::z_stream::default();
         let ver = z::zlibVersion();
-        // Safety: a fresh stream, input and output buffers that outlive the calls.
-        let (result, used) = unsafe {
+        let mut out = [0u8; 4096];
+        // Safety: a fresh stream; input from `inbuf` and output into `out`, which outlive
+        // each call. Fed from the input buffer as Rsubread does: linear in the input, and
+        // the input stays positioned just after a stream end.
+        unsafe {
             if z::inflateInit2_(&mut strm, -15, ver, std::mem::size_of::<z::z_stream>() as i32) != z::Z_OK {
                 bail!("inflateInit2 failed");
             }
-            let mut out = [0u8; 4096];
-            strm.next_in = rest.as_ptr();
-            strm.avail_in = rest.len() as u32;
+        }
+        let result = loop {
+            self.try_read_some()?;
+            if self.in_len == 0 {
+                break Ok(Garbage::Nothing);
+            }
+            strm.next_in = self.inbuf[self.in_pos..].as_ptr();
+            strm.avail_in = self.in_len as u32; // at most BINBUFF_SIZE
             strm.next_out = out.as_mut_ptr();
             strm.avail_out = out.len() as u32;
-            // block by block while input remains
-            let result = loop {
-                let before = strm.avail_in;
-                let ret = z::inflate(&mut strm, z::Z_BLOCK);
-                if strm.avail_out as usize != out.len() {
-                    break Garbage::Data;
-                }
-                if ret == z::Z_STREAM_END {
-                    break Garbage::StreamEnd;
-                }
-                if ret != z::Z_OK && ret != z::Z_BUF_ERROR {
-                    break Garbage::Data;
-                }
-                if strm.avail_in == 0 || strm.avail_in == before {
-                    break Garbage::Nothing;
-                }
-            };
-            let used = rest.len() - strm.avail_in as usize;
-            z::inflateEnd(&mut strm);
-            (result, used)
+            // block by block
+            let ret = unsafe { z::inflate(&mut strm, z::Z_BLOCK) };
+            let used = self.in_len - strm.avail_in as usize;
+            self.in_pos += used;
+            self.in_len -= used;
+            if strm.avail_out as usize != out.len() {
+                break Ok(Garbage::Data);
+            }
+            if ret == z::Z_STREAM_END {
+                break Ok(Garbage::StreamEnd);
+            }
+            if ret != z::Z_OK && ret != z::Z_BUF_ERROR {
+                break Ok(Garbage::Data);
+            }
+            if used == 0 {
+                // no progress: nothing more comes of it before the input ends
+                break Ok(Garbage::Nothing);
+            }
         };
-        if result == Garbage::StreamEnd {
-            rest.drain(..used);
-            self.src = Box::new(std::io::Cursor::new(rest));
-            self.feof = false;
-        }
-        Ok(result)
+        unsafe { z::inflateEnd(&mut strm) };
+        result
     }
 
     /// `seekgz_skip_gzfile_header(fp, tail_size)`, which reads missing bytes as -1 and
