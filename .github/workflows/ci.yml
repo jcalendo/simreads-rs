@@ -47,7 +47,7 @@ jobs:
           Rscript -e 'stopifnot(as.character(packageVersion("Rsubread")) == Sys.getenv("RSUBREAD_VERSION"))'
       - run: cargo build --release
       - name: Reference values for the R ports
-        run: Rscript tests/validation/ref_rmath.R tests/data/rmath && Rscript tests/validation/ref_frag.R tests/data/rmath
+        run: Rscript tests/validation/ref_rmath.R tests/data/rmath && Rscript tests/validation/ref_frag.R tests/data/rmath && Rscript tests/validation/ref_frag_fuzz.R tests/data/rmath
       - run: cargo test --release
       - name: Committed fixtures and embedded quality references are byte-exact
         run: |

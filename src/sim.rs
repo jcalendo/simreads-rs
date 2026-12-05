@@ -335,9 +335,7 @@ pub fn check_names_survive_read_delim(names: &[Vec<u8>]) -> Result<RType> {
 /// argument (before the read positions, its 6th) and stops R on NA (or NaN/Inf for
 /// double and complex, with "complex " in front for complex). See [`names_at_dot_c`].
 fn names_arg4(names: &[Vec<u8>], ty: RType) -> Result<()> {
-    if ty == RType::Character
-        || !names.iter().any(|n| crate::rmath::typecvt::converted_not_finite(n, ty))
-    {
+    if ty == RType::Character || !names.iter().any(|n| crate::rmath::typecvt::converted_not_finite(n, ty)) {
         return Ok(());
     }
     match ty {
@@ -347,9 +345,9 @@ fn names_arg4(names: &[Vec<u8>], ty: RType) -> Result<()> {
         RType::Complex => bail!(
             "complex NA/NaN/Inf in foreign function call (arg 4) (R's read.delim() reads the transcript names as Complex)"
         ),
-        _ => bail!(
-            "NA/NaN/Inf in foreign function call (arg 4) (R's read.delim() reads the transcript names as {ty:?})"
-        ),
+        _ => {
+            bail!("NA/NaN/Inf in foreign function call (arg 4) (R's read.delim() reads the transcript names as {ty:?})")
+        }
     }
 }
 
