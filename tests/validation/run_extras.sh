@@ -60,7 +60,7 @@ run rl50_qhigh fasta=$fa expr=$O/e.tsv seed=7 rl=50 qref=$O/qhigh.txt lib=5000 p
 echo "== C. extreme seeds"
 for s in 0 2147483647 -2147483647; do run "seed_$s" fasta=$fa expr=$O/e.tsv seed=$s lib=3000 pe=1 truth=1; done
 for s in -2147483648 2147483648; do
-  run "seed_$s" fasta=$fa expr=$O/e.tsv seed=$s lib=3000 pe=1 truth=1 "rerr=supplied seed is not a valid integer" "serr=is not in -2147483647..=2147483647"
+  run "seed_$s" fasta=$fa expr=$O/e.tsv seed=$s lib=3000 pe=1 truth=1 "rerr=supplied seed is not a valid integer" "serr=supplied seed is not a valid integer"
 done
 
 echo "== D. expression-table interface (simreads' own TSV format; README, docs/FIDELITY.md section 5)"
