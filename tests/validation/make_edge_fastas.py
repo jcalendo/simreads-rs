@@ -97,4 +97,8 @@ w("gz_hdr_only7.fa.gz", b"\x1f\x8b\x08\x00\x00\x00\x00")
 w("gz_hdr_fextra_cut.fa.gz", b"\x1f\x8b\x08\x04\x00\x00\x00\x00\x00\x03\x05")
 w("gz_later_hdr_cut.fa.gz", gz_member + b"\x1f\x8b\x08\x00\x00")
 w("gz_later_stray2.fa.gz", gz_member + b"\x00\x01")
+# bytes after the last member that Rsubread inflates (after inflateReset) to nothing
+small_member = gzip.compress(b">a\nACGT\n>b\nACGT\n", 6, mtime=0)
+w("gz_after_partial_block.fa.gz", small_member + b"XX\x00")
+w("gz_after_empty_block.fa.gz", small_member + b"XX\x03\x00")
 print("ok")

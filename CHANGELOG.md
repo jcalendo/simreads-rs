@@ -72,6 +72,11 @@ reproduced in R 4.6.2 / Rsubread 2.28.0 first (docs/FIDELITY.md §5a, §7):
   (missing bytes are -1; CRC32/ISIZE unchecked); only the cases where Rsubread hangs
   or reads garbage are refused. The working-directory check creates the summary file
   as `fopen()` does (a deleted directory fails too).
+- Transcript names that `type.convert()` makes numeric or logical are refused only
+  where R reaches `.C()`; R's earlier errors come first, and `.C()`'s "NAs in foreign
+  function call (arg 4)" / "NA/NaN/Inf ..." are emulated. Bytes after the last gzip
+  member that inflate to nothing are read as Rsubread does; a hanging gzip header in
+  the preloaded part is refused at the open.
 - The quality reference is read after the fragments are simulated, as Rsubread's C code
   does, so a bad quality file is reported only when R would get that far; a quality
   string without `\n` is refused only after the whole file loads (R reports a later

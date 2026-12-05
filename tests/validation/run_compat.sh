@@ -20,6 +20,7 @@ mangled="contains a quote, tab, carriage return or line break"
 # as R stops at the levels first (the reference harness's read.delim() is more lenient)
 mangled_tsv="$mangled|carriage return inside a line|more than two columns"
 assert="unsatisfied assertion in RsimReads.c|caught segfault"
+crash="caught segfault|double free or corruption|free\(\)|corrupted"
 # scanFasta() mangles the table for these names; R then stops in .simFragments() or crashes
 garbled="$assert|NA in probability vector|no positive probabilities"
 nap="NA in probability vector"
@@ -231,6 +232,18 @@ chmod 755 "$O/ro"
 if [ "$r" = 1 ] && [ "$s" = 1 ] && [ ! -e "$O/ro_r_R1.fastq.gz" ] && [ ! -e "$O/ro_s_R1.fastq.gz" ]; then
   echo "PASS  cwd_readonly  (both: cannot open the putput file, no reads)"; pass=$((pass+1))
 else echo "FAIL  cwd_readonly  (R $r, simreads $s)"; fail=$((fail+1)); fi
+# names type.convert() turns into numbers: R's checks before .C() come first; .C() then
+# refuses NA (and NaN/Inf for doubles) in its 4th argument; otherwise R crashes in C
+t40=ACGTACGTACGTACGTACGTACGTACGTACGTACGTACGT
+printf '>1\n%s\n' $t40 > "$I/num1.fa"; printf '1\t1\n' > "$I/num1.tsv"
+printf '>NA\n%s\n' $t40 > "$I/numna.fa"; printf 'NA\t1\n' > "$I/numna.tsv"
+printf '>1.5\n%s\n>Inf\n%s\n' $t40 $t40 > "$I/numinf.fa"; printf '1.5\t1\nInf\t1\n' > "$I/numinf.tsv"
+small="seed=1 lib=10 rl=20 min=20 max=30 mean=25"
+run num_names_q     $(F num1) $small sd=3 err=1 "rerr=neither 100-bp nor 75-bp" "serr=neither 100-bp nor 75-bp"
+run num_names_nap   $(F num1) $small sd=0 err=0 "rerr=$nap" "serr=$nap"
+run num_names_na    $(F numna) $small sd=3 err=0 "rerr=NAs in foreign function call \(arg 4\)" "serr=NAs in foreign function call \(arg 4\)"
+run num_names_inf   $(F numinf) $small sd=3 err=0 "rerr=NA/NaN/Inf in foreign function call \(arg 4\)" "serr=NA/NaN/Inf in foreign function call \(arg 4\)"
+run num_names_crash $(F num1) $small sd=3 err=0 "rerr=$crash|$assert" "serr=would read these transcript names as Integer"
 # read.delim() drops a UTF-8 byte-order mark at the start of the first name; Rsubread then
 # cannot find that transcript and crashes
 run n_bom             $(F n_bom) seed=832 lib=100 "rerr=$assert" "serr=byte-order mark"
@@ -240,7 +253,6 @@ for f in gz_stored gz_sync gz_full gz_empty_first gz_empty_mid gz_empty_last gz_
   run "$f" fasta=$I/$f.fa.gz expr=$I/gz.tsv seed=7 lib=3000 pe=1 truth=1
 done
 # Rsubread crashes on these (R's log shows the crash; simreads refuses)
-crash="caught segfault|double free or corruption|free\(\)|corrupted"
 run gz_nonl    fasta=$I/gz_nonl.fa.gz expr=$I/gz.tsv seed=7 lib=100 "rerr=$crash" "serr=line width of the fasta file excessed"
 run gz_garbage fasta=$I/gz_garbage.fa.gz expr=$I/gz.tsv seed=7 lib=100 "rerr=$crash" "serr=data after the end of a gzip member"
 run gz_trunc   fasta=$I/gz_trunc.fa.gz expr=$I/gz.tsv seed=7 lib=100 "rerr=$crash" "serr=line width of the fasta file excessed"

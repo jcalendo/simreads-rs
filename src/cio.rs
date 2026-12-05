@@ -333,7 +333,8 @@ impl SeekGz {
                     }
                     preloaded.push_back(Ok(seg));
                 }
-                Ok(Err(e)) if e.is::<InflateError>() => return Err(e),
+                // a data error fails the open; a header Rsubread hangs on hangs it there
+                Ok(Err(e)) if e.is::<InflateError>() || e.is::<GzHangs>() => return Err(e),
                 // other errors (data after a member, a truncated member) are reported where
                 // the reader reaches them
                 Ok(Err(e)) => {
@@ -453,6 +454,51 @@ impl Inflater {
         Ok(self.next_zipped_char()?.map_or(-1, i32::from))
     }
 
+    /// Reads the rest of the input and tells whether raw-inflating it gives no output and
+    /// no error before the input ends.
+    fn rest_inflates_to_nothing(&mut self) -> Result<bool> {
+        let mut rest = Vec::new();
+        loop {
+            self.try_read_some()?;
+            if self.in_len == 0 {
+                break;
+            }
+            rest.extend_from_slice(&self.inbuf[self.in_pos..self.in_pos + self.in_len]);
+            self.in_pos += self.in_len;
+            self.in_len = 0;
+        }
+        if rest.is_empty() {
+            return Ok(true);
+        }
+        let mut strm = z::z_stream::default();
+        let ver = z::zlibVersion();
+        // Safety: a fresh stream, input and output buffers that outlive the calls.
+        unsafe {
+            if z::inflateInit2_(&mut strm, -15, ver, std::mem::size_of::<z::z_stream>() as i32) != z::Z_OK {
+                bail!("inflateInit2 failed");
+            }
+            let mut out = [0u8; 4096];
+            strm.next_in = rest.as_ptr();
+            strm.avail_in = rest.len() as u32;
+            strm.next_out = out.as_mut_ptr();
+            strm.avail_out = out.len() as u32;
+            // block by block while input remains; an empty stream that ends exactly at the
+            // end of the input is fine too (its trailer and the next header read as -1)
+            let mut nothing;
+            loop {
+                let before = strm.avail_in;
+                let ret = z::inflate(&mut strm, z::Z_BLOCK);
+                let ok = ret == z::Z_OK || ret == z::Z_BUF_ERROR || (ret == z::Z_STREAM_END && strm.avail_in == 0);
+                nothing = ok && strm.avail_out as usize == out.len();
+                if !nothing || ret == z::Z_STREAM_END || strm.avail_in == 0 || strm.avail_in == before {
+                    break;
+                }
+            }
+            z::inflateEnd(&mut strm);
+            Ok(nothing)
+        }
+    }
+
     /// `seekgz_skip_gzfile_header(fp, tail_size)`, which reads missing bytes as -1 and
     /// carries on. Returns false where no member follows: the input is used up (a trailer
     /// cut short, or one or two stray bytes, are read past without harm). Refused, where
@@ -466,8 +512,10 @@ impl Inflater {
         let id1 = self.zipped_char()?;
         let id2 = self.zipped_char()?;
         if id1 != 31 || id2 != 139 {
-            self.try_read_some()?;
-            if self.in_len == 0 {
+            // Rsubread ignores the mismatch: after inflateReset() it inflates whatever
+            // follows as raw deflate data. Emulated where that yields nothing up to the end
+            // of the input (no data, or the start of a block that never completes).
+            if self.rest_inflates_to_nothing()? {
                 return Ok(false);
             }
             bail!(

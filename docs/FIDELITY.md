@@ -116,12 +116,15 @@ not through zlib's `gzgets`. `simreads` reproduces it step by step:
   lines and its own message.
 * Rsubread reads a missing header or trailer byte as -1 and carries on, and
   never checks CRC32 or ISIZE: a trailer cut short, a header cut short after its
-  FLG byte (an empty input if it is the first member), and one or two stray bytes
-  after the last member are read as Rsubread reads them. Refused: other data after
-  a member that is not a gzip member (trailing garbage: Rsubread inflates it as
-  deflate data and drops the last segment silently or reads freed memory), and a
-  header cut short before FLG or inside FNAME/FCOMMENT (Rsubread never finishes
-  reading it).
+  FLG byte (an empty input if it is the first member), and bytes after the last
+  member that do not start a gzip header but inflate (Rsubread inflates them as raw
+  deflate data after `inflateReset()`) to nothing before the input ends (e.g. `XX`
+  then a partial or empty deflate block) are read as Rsubread reads them. Refused:
+  other data after a member (trailing garbage that inflates to text or to a data
+  error: Rsubread then appends it, drops the last segment, reads freed memory, or,
+  inside the first 300,000 bytes, fails the open), and a header cut short before FLG
+  or inside FNAME/FCOMMENT (Rsubread never finishes reading it; refused at the open
+  when it lies in the preloaded part, as Rsubread hangs there before parsing).
 
 ## 4. Quality reference file
 
@@ -283,7 +286,12 @@ and does not guess:
   is checked on the name without it, as R sees it), and
   any set of names that `type.convert()` turns into a logical, integer, double
   or complex column. Rsubread then passes mangled or non-character names to C,
-  which is undefined behaviour (R aborts in testing). Which name sets are
+  which is undefined behaviour (R aborts in testing). For converted names this
+  refusal comes where R reaches `.C()`: R's checks before it (quality reference,
+  `.simFragments()`) still come first, and `.C()`'s own check of its 4th argument
+  stops R with "NAs in foreign function call (arg 4)" (logical, integer) or
+  "NA/NaN/Inf in foreign function call (arg 4)" (double, complex) when a name
+  converts to NA or a non-finite number; `simreads` gives those messages. Which name sets are
   converted is decided by a literal port of `type.convert()`
   (src/rmath/typecvt.rs). The rules are subtle and depend on order: `{TRUE, 1}`
   and `{true, false}` stay text, while `{T, F}`, `{0x1p3, 1}` and `{" ", 1}` do

@@ -298,8 +298,10 @@ pub fn match_expression(parsed: ParsedExpression, tx: &Transcripts) -> Result<Ve
 /// then behaves undefinedly. Such inputs are rejected. Where R stops instead (bytes that
 /// are not UTF-8 in a name `type.convert()` decodes), this fails with R's message.
 /// Names R reads as NA (`NA`) or that are not UTF-8 but never decoded reach the C code
-/// as the same bytes, so they are accepted.
-pub fn check_names_survive_read_delim(names: &[Vec<u8>]) -> Result<()> {
+/// as the same bytes, so they are accepted. Returns the column type `type.convert()`
+/// gives: a type other than character is refused only where R reaches the `.C()` call
+/// (see [`names_at_dot_c`]); R's checks before it still come first.
+pub fn check_names_survive_read_delim(names: &[Vec<u8>]) -> Result<RType> {
     for n in names {
         if n.iter().any(|&c| matches!(c, b'"' | b'\t' | b'\r' | b'\n')) {
             bail!(
@@ -318,13 +320,6 @@ pub fn check_names_survive_read_delim(names: &[Vec<u8>]) -> Result<()> {
         refs[0] = stripped;
     }
     let ty = type_convert(&refs).map_err(NameNotDecodable)?;
-    if ty != RType::Character {
-        bail!(
-            "R's read.delim() would read these transcript names as {ty:?}, not as text (type.convert), \
-             and Rsubread's simReads() would then pass them to C as strings, which is undefined behaviour; \
-             not supported. Rename the transcripts (for example with a letter prefix)."
-        );
-    }
     if bom.is_some() {
         bail!(
             "the first transcript name starts with a UTF-8 byte-order mark (EF BB BF), which R's read.delim() \
@@ -332,7 +327,33 @@ pub fn check_names_survive_read_delim(names: &[Vec<u8>]) -> Result<()> {
              (it crashes); not supported. Remove the byte-order mark."
         );
     }
-    Ok(())
+    Ok(ty)
+}
+
+/// `.C("R_genSimReads_at_poses", ..., fasta.meta$TranscriptID, ...)` with names that
+/// `type.convert()` made logical, integer, double or complex: `.C()` checks its 4th
+/// argument (before the read positions, its 6th) and stops R on NA (or NaN/Inf for
+/// double and complex); otherwise the C code reads the numbers as strings, which is
+/// undefined behaviour (R crashes): refused.
+fn names_at_dot_c(names: &[Vec<u8>], ty: RType) -> Result<()> {
+    if ty == RType::Character {
+        return Ok(());
+    }
+    if names.iter().any(|n| crate::rmath::typecvt::converted_not_finite(n, ty)) {
+        match ty {
+            RType::Logical | RType::Integer => bail!(
+                "NAs in foreign function call (arg 4) (R's read.delim() reads the transcript names as {ty:?}, with NA)"
+            ),
+            _ => bail!(
+                "NA/NaN/Inf in foreign function call (arg 4) (R's read.delim() reads the transcript names as {ty:?})"
+            ),
+        }
+    }
+    bail!(
+        "R's read.delim() would read these transcript names as {ty:?}, not as text (type.convert), \
+         and Rsubread's simReads() would then pass them to C as strings, which is undefined behaviour; \
+         not supported. Rename the transcripts (for example with a letter prefix)."
+    );
 }
 
 /// R stopped in `type.convert()` of the transcript names (see [`crate::rmath::mbcs`]).
@@ -444,13 +465,13 @@ pub fn prepare(cfg: &SimConfig) -> Result<Prepared> {
     let (fasta_path, output_prefix) = check_and_norm_path(&cfg.transcript_file, true, "transcript.file")
         .and_then(|f| Ok((f, check_and_norm_path(&cfg.output_prefix, false, "output.prefix")?)))
         .map_err(|e| expr.r_first(e))?;
-    let mut tx = load_fasta(&fasta_path, cfg.simplify_transcript_names)
+    let (mut tx, name_type) = load_fasta(&fasta_path, cfg.simplify_transcript_names)
         .and_then(|tx| {
             if tx.names.is_empty() {
                 bail!("the FASTA file contains no transcripts");
             }
-            check_names_survive_read_delim(&tx.names)?;
-            Ok(tx)
+            let ty = check_names_survive_read_delim(&tx.names)?;
+            Ok((tx, ty))
         })
         .map_err(|e| expr.r_first(e))?;
     if let Some(e) = expr.level_error() {
@@ -466,7 +487,7 @@ pub fn prepare(cfg: &SimConfig) -> Result<Prepared> {
             .name("classes-all".into())
             .spawn_scoped(sc, move || classes_all(tx, cfg.threads))
             .expect("spawn classes thread");
-        let r = prepare_with_fasta(cfg, tx, expr, library_size, read_length)?;
+        let r = prepare_with_fasta(cfg, tx, name_type, expr, library_size, read_length)?;
         let classes = classes
             .join()
             .map_err(|_| anyhow::anyhow!("base-class worker panicked"))?;
@@ -653,6 +674,7 @@ impl<'a> ExpressionFile<'a> {
 fn prepare_with_fasta(
     cfg: &SimConfig,
     tx: &Transcripts,
+    name_type: RType,
     expression: ExpressionFile,
     library_size: i32,
     read_length: i32,
@@ -717,7 +739,15 @@ fn prepare_with_fasta(
         mean: cfg.fragment_length_mean,
         sd: cfg.fragment_length_sd,
     };
-    let frags = sim_fragments(&mut rng, &lengths, &expr, &fp)?;
+    // .C() checks its arguments in order: the names (4th) before the read positions (6th)
+    let frags = sim_fragments(&mut rng, &lengths, &expr, &fp).map_err(|e| {
+        if e.to_string().starts_with("NAs in foreign function call (arg 6)") {
+            names_at_dot_c(&tx.names, name_type).err().unwrap_or(e)
+        } else {
+            e
+        }
+    })?;
+    names_at_dot_c(&tx.names, name_type)?;
     let mr = MyRand::srand_from_r(&mut rng);
     // Rsubread's reverse complement indexes its table with a (signed) char, which is
     // undefined for bytes >= 0x80; single-end reads with strandSpecific = 1 are never

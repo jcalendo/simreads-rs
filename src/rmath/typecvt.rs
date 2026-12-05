@@ -121,6 +121,30 @@ fn ruleout_types(s: &[u8], t: &mut Info) -> R<()> {
     Ok(())
 }
 
+/// Whether element `s` of a column `type.convert()` gave type `ty` (not character) is NA,
+/// or not finite for a double or complex column: what `.C()` refuses ("NAs in foreign
+/// function call" for logical and integer, "NA/NaN/Inf ..." for double and complex).
+pub fn converted_not_finite(s: &[u8], ty: RType) -> bool {
+    if is_na_elt(s).unwrap_or(true) {
+        return true;
+    }
+    match ty {
+        RType::Double => !r_strtod(s, true).0.is_finite(),
+        RType::Complex => {
+            let (v1, e1) = r_strtod(s, true);
+            if is_blank_string(&s[e1..]).unwrap_or(false) {
+                return !v1.is_finite();
+            }
+            if s[e1] == b'i' {
+                return !v1.is_finite();
+            }
+            let (v2, _) = r_strtod(&s[e1..], true);
+            !v1.is_finite() || !v2.is_finite()
+        }
+        _ => false,
+    }
+}
+
 /// The type `type.convert(x, as.is = TRUE)` returns for a character vector without
 /// NA_character_, or the error R stops with: in a UTF-8 locale `isBlankString` decodes
 /// the strings it looks at, and bytes that are not UTF-8 stop R with "invalid
